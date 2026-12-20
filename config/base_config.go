@@ -113,13 +113,16 @@ var initOnce sync.Once
 var baseCfg *BaseConfig
 
 type BaseConfig struct {
-	cfg       map[string]string
-	startTime entity.Timestamp
+	cfg           map[string]string
+	startTime     entity.Timestamp
+	printableKeys map[string]struct{} // Set by AllowPrint
+	uriKeys       map[string]struct{} // Set by AllowPrintUri
 }
 
 // Create new
 func newBaseConfig() *BaseConfig {
-	var bc = BaseConfig{}
+	// The maps are created here, so that applications which embed a copy of the singleton share them.
+	var bc = BaseConfig{printableKeys: keySet(), uriKeys: keySet()}
 	bc.cfg = map[string]string{
 		CfgPulseDeployment:              "",
 		CfgHostName:                     "",

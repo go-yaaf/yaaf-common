@@ -50,6 +50,7 @@ Package-level ID generators: `ID()`, `IDN()`, `ShortID(delta...)`, `ShortIDN(del
 
 ### Config (`config/`)
 Singleton: `cfg := config.Get()`. Values come from environment variables. Typed getters: `GetStringParamValueOrDefault`, `GetIntParamValueOrDefault`, `GetBoolParamValueOrDefault`, plus named accessors (`DatabaseUri()`, `DataCacheUri()`, `MessagingUri()`, `LogLevel()`, ...). There is **no** `NewConfig()` constructor.
+`utils.PrintBanner` masks variables that were not marked with `AllowPrint` / `AllowPrintUri`. Log URIs with `config.RedactUri(uri)`.
 
 ### Logging (`logger/`)
 Built on Go `log/slog`. Configure with `SetLevel`, `EnableJsonFormat`, `EnableCaller`, then `Init()`. Log with printf-style `logger.Debug/Info/Warn/Error/Fatal(format, args...)`.

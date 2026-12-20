@@ -516,6 +516,8 @@ mqURI    := cfg.MessagingUri()
 
 Other accessors include `DatastoreUri()`, `StreamingUri()`, `BigQueryUri()`, `LogLevel()`, `EnableLogJsonFormat()`, `HttpReadTimeoutMs()`, `PubSubNumOfGoroutines()`, `MaxDbConnections()`, `UnderTest()`, and many WebSocket/PubSub tuning values. Register/override values programmatically with `AddConfigVar(key, value)` and re-scan with `ScanEnvVariables()`.
 
+`utils.PrintBanner(banner)` lists the variables at startup. Variables it does not know are printed as `****`; mark your own with `cfg.AllowPrint(keys...)` (no secrets in the value) or `cfg.AllowPrintUri(keys...)` (URI, printed without credentials). Never pass a connection URI to a logger as is: use `config.RedactUri(uri)`, and `config.RedactUriError(uri, err)` for connection errors.
+
 To build a service-specific config, embed `*config.BaseConfig` and add your own typed getters that read named variables.
 
 ---
