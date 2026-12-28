@@ -74,24 +74,35 @@ func (cache *Cache[K, T]) getItem(key K) (*cachedItem[K, T], bool, bool) {
 	return item, exists, expirationNotification
 }
 
+func (cache *Cache[K, T]) notifyExpiration() {
+	select {
+	case cache.expirationNotification <- true:
+	default:
+	}
+}
+
 // startExpirationProcessing runs in a background goroutine to handle the expiration of items.
 // It uses a priority queue to efficiently find the next item to expire.
 func (cache *Cache[K, T]) startExpirationProcessing() {
 	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
 	for {
 		sleepTime := cache.getSleepTime()
 		timer.Reset(sleepTime)
 
 		select {
 		case shutdownFeedback := <-cache.shutdownSignal:
-			timer.Stop()
 			shutdownFeedback <- struct{}{}
 			return
 		case <-timer.C:
-			timer.Stop()
 			cache.processExpiredItems()
 		case <-cache.expirationNotification:
-			timer.Stop()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -104,14 +115,19 @@ func (cache *Cache[K, T]) getSleepTime() time.Duration {
 	if cache.priorityQueue.Len() == 0 {
 		if cache.ttl > 0 {
 			return cache.ttl
-		} else {
-			return time.Hour
 		}
+		return time.Hour
 	}
 
 	item := cache.priorityQueue.items[0]
-	sleepTime := time.Until(item.expireAt)
+	if item.expireAt.IsZero() {
+		if cache.ttl > 0 {
+			return cache.ttl
+		}
+		return time.Hour
+	}
 
+	sleepTime := time.Until(item.expireAt)
 	if sleepTime < 0 {
 		sleepTime = time.Microsecond // Expired, process immediately.
 	}
@@ -177,7 +193,6 @@ func (cache *Cache[K, T]) Set(key K, data T) {
 // SetWithTTLOld adds or updates an item in the cache with a specific TTL.
 func (cache *Cache[K, T]) SetWithTTLOld(key K, data T, ttl time.Duration) {
 	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
 
 	item, exists, _ := cache.getItem(key)
 
@@ -202,10 +217,14 @@ func (cache *Cache[K, T]) SetWithTTLOld(key K, data T, ttl time.Duration) {
 		cache.priorityQueue.push(item)
 	}
 
-	if !exists && cache.newItemCallback != nil {
-		go cache.newItemCallback(key, data)
+	cb := cache.newItemCallback
+	shouldCall := !exists && cb != nil
+	cache.mutex.Unlock()
+
+	if shouldCall {
+		go cb(key, data)
 	}
-	cache.expirationNotification <- true
+	cache.notifyExpiration()
 }
 
 // SetWithTTL adds or updates an item in the cache with a specific TTL.
@@ -255,10 +274,7 @@ func (cache *Cache[K, T]) SetWithTTL(key K, data T, ttl time.Duration) {
 	}
 
 	// Non-blocking "poke" to wake expiration processing (collapse multiple updates)
-	select {
-	case cache.expirationNotification <- true:
-	default:
-	}
+	cache.notifyExpiration()
 }
 
 // Get retrieves an item from the cache. It also extends the item's TTL unless disabled.
@@ -272,7 +288,7 @@ func (cache *Cache[K, T]) Get(key K) (T, bool) {
 	cache.mutex.Unlock()
 
 	if triggerExpirationNotification {
-		cache.expirationNotification <- true
+		cache.notifyExpiration()
 	}
 	return dataToReturn, exists
 }
@@ -316,28 +332,36 @@ func (cache *Cache[K, T]) Count() int {
 // SetTTL sets the global TTL for the cache.
 func (cache *Cache[K, T]) SetTTL(ttl time.Duration) {
 	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
 	cache.ttl = ttl
-	cache.expirationNotification <- true
+	cache.mutex.Unlock()
+	cache.notifyExpiration()
 }
 
 // SetExpirationCallback sets the callback function to be executed when an item expires.
 func (cache *Cache[K, T]) SetExpirationCallback(callback expireCallback[K, T]) {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
 	cache.expireCallback = callback
 }
 
 // SetCheckExpirationCallback sets a callback that allows for external validation before an item expires.
 func (cache *Cache[K, T]) SetCheckExpirationCallback(callback checkExpireCallback[K, T]) {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
 	cache.checkExpireCallback = callback
 }
 
 // SetNewItemCallback sets the callback function to be executed when a new item is added to the cache.
 func (cache *Cache[K, T]) SetNewItemCallback(callback expireCallback[K, T]) {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
 	cache.newItemCallback = callback
 }
 
 // SkipTtlExtensionOnHit configures whether the TTL of an item is extended on a cache hit.
 func (cache *Cache[K, T]) SkipTtlExtensionOnHit(value bool) {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
 	cache.skipTTLExtension = value
 }
 

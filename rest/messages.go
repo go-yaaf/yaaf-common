@@ -3,7 +3,7 @@
 
 package rest
 
-import . "github.com/go-yaaf/yaaf-common/entity"
+import "github.com/go-yaaf/yaaf-common/entity"
 
 // region BaseRestResponse ---------------------------------------------------------------------------------------------
 
@@ -70,14 +70,14 @@ func NewActionResponse(key, data string) (er *ActionResponse) {
 // EntityResponse message is returned for any create/update action on entity
 // @Data
 // @ResourceGroup: Base Response
-type EntityResponse[T Entity] struct {
+type EntityResponse[T entity.Entity] struct {
 	BaseRestResponse
 	Entity T `json:"entity"` // The entity
 }
 
 // NewEntityResponse factory method
-func NewEntityResponse[T Entity](entity T) (er *EntityResponse[T]) {
-	return &EntityResponse[T]{Entity: entity}
+func NewEntityResponse[T entity.Entity](ent T) (er *EntityResponse[T]) {
+	return &EntityResponse[T]{Entity: ent}
 }
 
 // endregion
@@ -87,7 +87,7 @@ func NewEntityResponse[T Entity](entity T) (er *EntityResponse[T]) {
 // EntitiesResponse message is returned for any action returning multiple entities
 // @Data
 // @ResourceGroup: Base Response
-type EntitiesResponse[T Entity] struct {
+type EntitiesResponse[T entity.Entity] struct {
 	BaseRestResponse
 	Page  int `json:"page"`  // Current page (Bulk) number
 	Size  int `json:"size"`  // Size of page (items in bulk)
@@ -97,9 +97,9 @@ type EntitiesResponse[T Entity] struct {
 }
 
 // NewEntitiesResponse factory method
-func NewEntitiesResponse[T Entity](entities []T, page, size, total int) *EntitiesResponse[T] {
+func NewEntitiesResponse[T entity.Entity](entities []T, page, size, total int) *EntitiesResponse[T] {
 
-	if size == 0 {
+	if size <= 0 {
 		size = 1
 	}
 	rem := 0
@@ -122,13 +122,13 @@ func NewEntitiesResponse[T Entity](entities []T, page, size, total int) *Entitie
 // EntityRequest message is returned for any create/update action on entity
 // @Data
 // @ResourceGroup: Base Response
-type EntityRequest[T Entity] struct {
+type EntityRequest[T entity.Entity] struct {
 	Entity T `json:"entity"` // The entity
 }
 
 // NewEntityRequest factory method
-func NewEntityRequest[T Entity](entity T) (er *EntityRequest[T]) {
-	return &EntityRequest[T]{Entity: entity}
+func NewEntityRequest[T entity.Entity](ent T) (er *EntityRequest[T]) {
+	return &EntityRequest[T]{Entity: ent}
 }
 
 // endregion
@@ -138,12 +138,12 @@ func NewEntityRequest[T Entity](entity T) (er *EntityRequest[T]) {
 // EntitiesRequest message is returned for any action returning multiple entities
 // @Data
 // @ResourceGroup: Base Response
-type EntitiesRequest[T Entity] struct {
+type EntitiesRequest[T entity.Entity] struct {
 	List []T `json:"list"` // List of objects in the current result set
 }
 
 // NewEntitiesRequest factory method
-func NewEntitiesRequest[T Entity](entities []T, page, size, total int) *EntitiesRequest[T] {
+func NewEntitiesRequest[T entity.Entity](entities []T, page, size, total int) *EntitiesRequest[T] {
 	return &EntitiesRequest[T]{
 		List: entities,
 	}

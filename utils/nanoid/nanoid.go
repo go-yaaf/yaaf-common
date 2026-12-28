@@ -39,7 +39,9 @@ func Standard(length int) (NanoIdGenerator, error) {
 	size := length * length * 7
 	// b holds the random crypto bytes.
 	b := make([]byte, size)
-	crand.Read(b)
+	if _, err := crand.Read(b); err != nil {
+		return nil, err
+	}
 
 	offset := 0
 
@@ -89,9 +91,12 @@ func CustomUnicode(alphabet string, length int) (NanoIdGenerator, error) {
 		return nil, ErrInvalidLength
 	}
 
-	alphabetLen := len(alphabet)
 	// Runes to support unicode.
 	runes := []rune(alphabet)
+	alphabetLen := len(runes)
+	if alphabetLen == 0 || alphabetLen > 255 {
+		return nil, errors.New("nanoid: alphabet length must be within 1-255")
+	}
 
 	// Because the custom alphabet is not guaranteed to have
 	// 64 chars to utilize, we have to calculate a suitable mask.
@@ -99,6 +104,9 @@ func CustomUnicode(alphabet string, length int) (NanoIdGenerator, error) {
 	clz := bits.LeadingZeros32(x | 1)
 	mask := (2 << (31 - clz)) - 1
 	step := (length / 5) * 8
+	if step < length {
+		step = length
+	}
 
 	b := make([]byte, step)
 	id := make([]rune, length)
@@ -147,6 +155,9 @@ func CustomASCII(alphabet string, length int) (NanoIdGenerator, error) {
 	}
 
 	alphabetLen := len(alphabet)
+	if alphabetLen == 0 || alphabetLen > 255 {
+		return nil, errors.New("nanoid: alphabet length must be within 1-255")
+	}
 
 	for i := 0; i < alphabetLen; i++ {
 		if alphabet[i] > unicode.MaxASCII {
@@ -160,6 +171,9 @@ func CustomASCII(alphabet string, length int) (NanoIdGenerator, error) {
 	clz := bits.LeadingZeros32(x | 1)
 	mask := (2 << (31 - clz)) - 1
 	step := (length / 5) * 8
+	if step < length {
+		step = length
+	}
 
 	b := make([]byte, step)
 	id := make([]byte, length)

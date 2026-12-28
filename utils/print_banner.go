@@ -2,10 +2,14 @@ package utils
 
 import (
 	"fmt"
-	. "github.com/go-yaaf/yaaf-common/config"
 	"net/url"
 	"regexp"
+	"strings"
+
+	"github.com/go-yaaf/yaaf-common/config"
 )
+
+var apiKeyRegex = regexp.MustCompile(`^[a-fA-F0-9]{11,}$`)
 
 // PrintBanner displays the application's banner and lists all configuration variables along with their values in alphabetical order.
 // This function is designed to provide a clear overview of the application's current configuration state at startup or when needed,
@@ -13,9 +17,9 @@ import (
 // for quick reference and readability.
 func PrintBanner(banner string) {
 	fmt.Print(banner)
-	allConfigVars := Get().GetAllVars()
-	for _, key := range Get().GetAllKeysSorted() {
-		// test if valid URI
+	cfg := config.Get()
+	allConfigVars := cfg.GetAllVars()
+	for _, key := range cfg.GetAllKeysSorted() {
 		if allConfigVars[key] != "" {
 			val, err := obfuscateCredentials(allConfigVars[key])
 			if err == nil {
@@ -37,36 +41,34 @@ func obfuscateCredentials(input string) (string, error) {
 	if err == nil && parsedURI.Scheme != "" && parsedURI.Host != "" {
 		// Input is a valid URI.
 		if userInfo := parsedURI.User; userInfo != nil {
-			username := userInfo.Username()
-			obfuscatedUserInfo := username + ":*****"
-
-			obfuscatedURI := ""
-			if parsedURI.Scheme != "" {
-				obfuscatedURI += parsedURI.Scheme + "://"
-			}
-			obfuscatedURI += obfuscatedUserInfo + "@"
-			obfuscatedURI += parsedURI.Host
+			var b strings.Builder
+			b.Grow(len(input) + 8)
+			b.WriteString(parsedURI.Scheme)
+			b.WriteString("://")
+			b.WriteString(userInfo.Username())
+			b.WriteString(":*****@")
+			b.WriteString(parsedURI.Host)
 			if parsedURI.Path != "" {
-				obfuscatedURI += parsedURI.Path
+				b.WriteString(parsedURI.Path)
 			}
 			if parsedURI.RawQuery != "" {
-				obfuscatedURI += "?" + parsedURI.RawQuery
+				b.WriteByte('?')
+				b.WriteString(parsedURI.RawQuery)
 			}
 			if parsedURI.Fragment != "" {
-				obfuscatedURI += "#" + parsedURI.Fragment
+				b.WriteByte('#')
+				b.WriteString(parsedURI.Fragment)
 			}
-
-			return obfuscatedURI, nil
+			return b.String(), nil
 		}
 		// URI has no credentials to obfuscate.
 		return input, nil
-	} else {
-		// Check if the input is in the form of an API key (assumed to be a hexadecimal string).
-		matched, _ := regexp.MatchString(`^[a-fA-F0-9]{11,}$`, input)
-		if matched && len(input) > 10 {
-			// Obfuscate the first 10 characters of the API key.
-			return "**********" + input[9:], nil
-		}
+	}
+
+	// Check if the input is in the form of an API key (assumed to be a hexadecimal string).
+	if apiKeyRegex.MatchString(input) && len(input) > 10 {
+		// Obfuscate the first 10 characters of the API key.
+		return "**********" + input[10:], nil
 	}
 
 	// Input does not match any special handling criteria; return it unchanged.

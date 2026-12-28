@@ -145,7 +145,7 @@ func (q *queryFilter) Neq(value any) QueryFilter {
 func (q *queryFilter) Like(value string) QueryFilter {
 	q.operator = Like
 	q.values = append(q.values, value)
-	q.active = len(fmt.Sprintf("%v", value)) > 0
+	q.active = len(value) > 0
 	return q
 }
 
@@ -153,7 +153,7 @@ func (q *queryFilter) Like(value string) QueryFilter {
 func (q *queryFilter) NotLike(value string) QueryFilter {
 	q.operator = NotLike
 	q.values = append(q.values, value)
-	q.active = len(fmt.Sprintf("%v", value)) > 0
+	q.active = len(value) > 0
 	return q
 }
 
@@ -301,11 +301,10 @@ func (q *queryFilter) GetValues() []any {
 
 // GetStringValue Get string representation of the value
 func (q *queryFilter) GetStringValue(index int) string {
-	if len(q.values) > index {
+	if index >= 0 && index < len(q.values) {
 		return fmt.Sprintf("%v", q.values[index])
-	} else {
-		return ""
 	}
+	return ""
 }
 
 // GetSubQuery gets the underlying sub-query

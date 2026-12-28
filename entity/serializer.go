@@ -30,7 +30,7 @@ import (
 // Marshal returns the JSON encoding of v.
 // It is a wrapper around json.Marshal.
 func Marshal(v any) ([]byte, error) {
-	return json.Marshal(&v)
+	return json.Marshal(v)
 }
 
 // Unmarshal parses the JSON-encoded data and stores the result in the value pointed to by v.
@@ -43,7 +43,7 @@ func Unmarshal(data []byte, v any) error {
 // It first marshals the value to JSON bytes, then unmarshals it back into a map.
 // This is useful for converting structs to maps.
 func JsonMarshal(v any) (Json, error) {
-	bytes, err := json.Marshal(&v)
+	bytes, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
@@ -51,15 +51,14 @@ func JsonMarshal(v any) (Json, error) {
 	result := Json{}
 	if er := Unmarshal(bytes, &result); er != nil {
 		return nil, er
-	} else {
-		return result, nil
 	}
+	return result, nil
 }
 
 // JsonUnmarshal converts a generic Json map (map[string]any) to a specific Go value.
 // It first marshals the map to JSON bytes, then unmarshals it into the target value.
 func JsonUnmarshal(data Json, v any) error {
-	bytes, err := json.Marshal(&data)
+	bytes, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}

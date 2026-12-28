@@ -13,11 +13,12 @@ import (
 type NumUtilsStruct struct {
 }
 
+var numUtilsSingleton = &NumUtilsStruct{}
+
 // NumUtils is a factory method that returns a singleton instance of NumUtilsStruct.
-// This provides a single point of access to the string utilities.
+// This provides a single point of access to the numeric utilities.
 func NumUtils() *NumUtilsStruct {
-	// Note: In a highly concurrent application, consider using sync.Once for thread-safe singleton initialization.
-	return &NumUtilsStruct{}
+	return numUtilsSingleton
 }
 
 // endregion

@@ -7,10 +7,16 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-yaaf/yaaf-common/utils/nanoid"
 	"github.com/google/uuid"
+)
+
+var (
+	defaultNanoIDOnce sync.Once
+	defaultNanoIDGen  nanoid.NanoIdGenerator
 )
 
 // region Json Document ------------------------------------------------------------------------------------------------
@@ -114,17 +120,18 @@ func NewBaseEntity() Entity {
 //   - The resolved index or table name.
 func EntityIndex(entity Entity, tenantId string) string {
 
-	table := entity.TABLE()
+	now := time.Now()
+	index := entity.TABLE()
 
 	// Replace templates: {{tenantId}} or {{accountId}}
-	index := strings.Replace(table, "{{tenantId}}", tenantId, -1)
-	index = strings.Replace(table, "{{accountId}}", tenantId, -1)
+	index = strings.ReplaceAll(index, "{{tenantId}}", tenantId)
+	index = strings.ReplaceAll(index, "{{accountId}}", tenantId)
 
 	// Replace templates: {{year}}
-	index = strings.Replace(index, "{{year}}", time.Now().Format("2006"), -1)
+	index = strings.ReplaceAll(index, "{{year}}", now.Format("2006"))
 
 	// Replace templates: {{month}}
-	index = strings.Replace(index, "{{month}}", time.Now().Format("01"), -1)
+	index = strings.ReplaceAll(index, "{{month}}", now.Format("01"))
 
 	return index
 }
@@ -176,7 +183,7 @@ func (e *SimpleEntity[T]) ID() string { return fmt.Sprintf("%v", e.Value) }
 
 func (e *SimpleEntity[T]) TABLE() string { return "" }
 
-func (e *SimpleEntity[T]) NAME() string { return fmt.Sprintf("%v", reflect.TypeOf(e.Value).Name()) }
+func (e *SimpleEntity[T]) NAME() string { return reflect.TypeFor[T]().Name() }
 
 func (e *SimpleEntity[T]) KEY() string { return fmt.Sprintf("%v", e.Value) }
 
@@ -231,7 +238,7 @@ func ID() string {
 // IDN returns a long string (digits only) based on Epoch micro-seconds.
 // It is similar to ID() but uses only numeric characters.
 func IDN() string {
-	return fmt.Sprintf("%d", time.Now().UnixMicro())
+	return strconv.FormatInt(time.Now().UnixMicro(), 10)
 }
 
 // ShortID returns a short string (6 characters alphanumeric) based on epoch seconds in base 36.
@@ -252,18 +259,22 @@ func ShortIDN(delta ...int) string {
 	for _, d := range delta {
 		value += uint64(d)
 	}
-	return fmt.Sprintf("%d", value)
+	return strconv.FormatUint(value, 10)
 }
 
 // NanoID returns a long string (21 characters) based on the go-nanoid project.
 // It is smaller and faster than UUID, and URL-friendly.
 // If generation fails, it falls back to a time-based ID.
 func NanoID() string {
-	if generator, err := nanoid.Standard(21); err != nil {
+	defaultNanoIDOnce.Do(func() {
+		if generator, err := nanoid.Standard(21); err == nil {
+			defaultNanoIDGen = generator
+		}
+	})
+	if defaultNanoIDGen == nil {
 		return strconv.FormatUint(uint64(time.Now().UnixMicro()), 36)
-	} else {
-		return generator()
 	}
+	return defaultNanoIDGen()
 }
 
 // GUID generates a new Global Unique Identifier (UUID v4).

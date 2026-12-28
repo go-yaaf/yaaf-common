@@ -2,33 +2,34 @@
 package logger
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-var loggerOnce sync.Once
-var loggerSingleton *slog.Logger
+var (
+	loggerMu        sync.Mutex
+	loggerSingleton atomic.Pointer[slog.Logger]
 
-var handlerOptions = &slog.HandlerOptions{
-	AddSource: false, // Disabled by default to match original zap config
-	Level:     slog.LevelInfo,
-}
-var output io.Writer = os.Stderr
-var isJson = true
-var timeLayout = "2006-01-02 15:04:05" // Default time layout from original
+	logLevel             = slog.LevelInfo
+	addSource            = false // Disabled by default to match original zap config
+	output     io.Writer = os.Stderr
+	isJson               = true
+	timeLayout           = "2006-01-02 15:04:05" // Default time layout from original
+)
 
 func getLogger() *slog.Logger {
-	loggerOnce.Do(func() {
-		if loggerSingleton == nil {
-			Init()
-		}
-	})
-	return loggerSingleton
+	if l := loggerSingleton.Load(); l != nil {
+		return l
+	}
+	Init()
+	return loggerSingleton.Load()
 }
 
 // init set default logging configuration
@@ -52,14 +53,18 @@ func SetLevel(level string) {
 	case "error":
 		lvl = slog.LevelError
 	}
-	handlerOptions.Level = lvl
-	Init()
+	loggerMu.Lock()
+	logLevel = lvl
+	initLocked()
+	loggerMu.Unlock()
 }
 
 // EnableJsonFormat configure log output as json (true) or text line (false)
 func EnableJsonFormat(value bool) {
+	loggerMu.Lock()
 	isJson = value
-	Init()
+	initLocked()
+	loggerMu.Unlock()
 }
 
 // EnableStacktrace is not supported by slog and is a no-op.
@@ -70,8 +75,10 @@ func EnableStacktrace(value bool) {
 
 // EnableCaller enables/disables logging the caller source file and line number.
 func EnableCaller(value bool) {
-	handlerOptions.AddSource = value
-	Init()
+	loggerMu.Lock()
+	addSource = value
+	initLocked()
+	loggerMu.Unlock()
 }
 
 // SetTimeLayout define the log entry time layout.
@@ -79,35 +86,45 @@ func SetTimeLayout(layout string) {
 	if len(layout) == 0 {
 		layout = "2006-01-02 15:04:05"
 	}
+	loggerMu.Lock()
 	timeLayout = layout
-	Init()
+	initLocked()
+	loggerMu.Unlock()
 }
 
 // Init initialize logger
 func Init() {
+	loggerMu.Lock()
+	initLocked()
+	loggerMu.Unlock()
+}
+
+func initLocked() {
+	layout := timeLayout
 	replaceAttr := func(groups []string, a slog.Attr) slog.Attr {
 		// Customize time format
-		if a.Key == slog.TimeKey && timeLayout != "" {
+		if a.Key == slog.TimeKey && layout != "" {
 			if t, ok := a.Value.Any().(time.Time); ok {
-				a.Value = slog.StringValue(t.Format(timeLayout))
+				a.Value = slog.StringValue(t.Format(layout))
 			}
 		}
 
 		// Rename level to severity for GCP compatibility
 		if a.Key == slog.LevelKey {
 			a.Key = "severity"
-			level := a.Value.Any().(slog.Level)
-			switch level {
-			case slog.LevelDebug:
-				a.Value = slog.StringValue("DEBUG")
-			case slog.LevelInfo:
-				a.Value = slog.StringValue("INFO")
-			case slog.LevelWarn:
-				a.Value = slog.StringValue("WARNING")
-			case slog.LevelError:
-				a.Value = slog.StringValue("ERROR")
-			default:
-				a.Value = slog.StringValue(level.String())
+			if level, ok := a.Value.Any().(slog.Level); ok {
+				switch level {
+				case slog.LevelDebug:
+					a.Value = slog.StringValue("DEBUG")
+				case slog.LevelInfo:
+					a.Value = slog.StringValue("INFO")
+				case slog.LevelWarn:
+					a.Value = slog.StringValue("WARNING")
+				case slog.LevelError:
+					a.Value = slog.StringValue("ERROR")
+				default:
+					a.Value = slog.StringValue(level.String())
+				}
 			}
 		}
 
@@ -118,16 +135,21 @@ func Init() {
 		return a
 	}
 
-	handlerOptions.ReplaceAttr = replaceAttr
+	opts := &slog.HandlerOptions{
+		AddSource:   addSource,
+		Level:       logLevel,
+		ReplaceAttr: replaceAttr,
+	}
 
 	var handler slog.Handler
 	if isJson {
-		handler = slog.NewJSONHandler(output, handlerOptions)
+		handler = slog.NewJSONHandler(output, opts)
 	} else {
-		handler = slog.NewTextHandler(output, handlerOptions)
+		handler = slog.NewTextHandler(output, opts)
 	}
-	loggerSingleton = slog.New(handler)
-	slog.SetDefault(loggerSingleton)
+	l := slog.New(handler)
+	loggerSingleton.Store(l)
+	slog.SetDefault(l)
 }
 
 // endregion
@@ -136,22 +158,34 @@ func Init() {
 
 // Debug log level
 func Debug(format string, params ...any) {
-	getLogger().Debug(fmt.Sprintf(format, params...))
+	l := getLogger()
+	if l.Enabled(context.Background(), slog.LevelDebug) {
+		l.Debug(fmt.Sprintf(format, params...))
+	}
 }
 
 // Info log level
 func Info(format string, params ...any) {
-	getLogger().Info(fmt.Sprintf(format, params...))
+	l := getLogger()
+	if l.Enabled(context.Background(), slog.LevelInfo) {
+		l.Info(fmt.Sprintf(format, params...))
+	}
 }
 
 // Warn log level
 func Warn(format string, params ...any) {
-	getLogger().Warn(fmt.Sprintf(format, params...))
+	l := getLogger()
+	if l.Enabled(context.Background(), slog.LevelWarn) {
+		l.Warn(fmt.Sprintf(format, params...))
+	}
 }
 
 // Error log level
 func Error(format string, params ...any) {
-	getLogger().Error(fmt.Sprintf(format, params...))
+	l := getLogger()
+	if l.Enabled(context.Background(), slog.LevelError) {
+		l.Error(fmt.Sprintf(format, params...))
+	}
 }
 
 // Fatal log level, followed by os.Exit(1)

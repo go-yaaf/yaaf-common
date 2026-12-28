@@ -5,7 +5,7 @@
 package collections
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -176,8 +176,8 @@ func Map[T any, U any](vs []T, f func(T) U) []U {
 //
 //	A new slice with unique elements.
 func Distinct[T comparable](vs []T) []T {
-	set := make(map[T]struct{})
-	result := make([]T, 0)
+	set := make(map[T]struct{}, len(vs))
+	result := make([]T, 0, len(vs))
 	for _, s := range vs {
 		if _, ok := set[s]; !ok {
 			set[s] = struct{}{}
@@ -232,13 +232,16 @@ func Intersect[T comparable](slices ...[]T) []T {
 		return []T{}
 	}
 
-	set := make(map[T]struct{})
+	set := make(map[T]struct{}, len(slices[0]))
 	for _, item := range slices[0] {
 		set[item] = struct{}{}
 	}
 
 	for _, slc := range slices[1:] {
-		nextSet := make(map[T]struct{})
+		if len(set) == 0 {
+			return []T{}
+		}
+		nextSet := make(map[T]struct{}, len(set))
 		for _, item := range slc {
 			if _, ok := set[item]; ok {
 				nextSet[item] = struct{}{}
@@ -292,7 +295,10 @@ func AddIfNotExists[T comparable](vs []T, t T) []T {
 func Remove[T comparable](vs []T, t T) []T {
 	for i, v := range vs {
 		if v == t {
-			return append(vs[:i], vs[i+1:]...)
+			copy(vs[i:], vs[i+1:])
+			var zero T
+			vs[len(vs)-1] = zero
+			return vs[:len(vs)-1]
 		}
 	}
 	return vs
@@ -323,9 +329,16 @@ func BitMaskInclude(src, flag int) bool {
 //
 //	A string representation of the integer slice.
 func JoinN(slice []int, sep string) string {
-	list := make([]string, len(slice))
-	for i, v := range slice {
-		list[i] = fmt.Sprintf("%d", v)
+	if len(slice) == 0 {
+		return ""
 	}
-	return strings.Join(list, sep)
+	var b strings.Builder
+	b.Grow(len(slice) * (len(sep) + 4))
+	for i, v := range slice {
+		if i > 0 {
+			b.WriteString(sep)
+		}
+		b.WriteString(strconv.Itoa(v))
+	}
+	return b.String()
 }

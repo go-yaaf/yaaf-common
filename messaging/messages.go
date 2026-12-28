@@ -84,6 +84,9 @@ type Message[T any] struct {
 	MsgPayload T `json:"payload"` // The typed data payload of the message.
 }
 
+// Payload returns the message's typed payload.
+func (m *Message[T]) Payload() any { return m.MsgPayload }
+
 // NewMessage creates a new instance of a generic Message.
 //
 // Type Parameters:

@@ -1,75 +1,53 @@
 package files
 
 import (
+	"context"
 	"fmt"
+	"io/fs"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 )
 
 // LocalFileStore provides a concrete implementation of the IFileStore interface for the local file system.
-// It allows for listing and managing files within a specified directory.
 type LocalFileStore struct {
 	uri string
 }
 
 // NewLocalFileStore is a factory method that creates a new LocalFileStore instance.
-//
-// Parameters:
-//
-//	uri: The URI of the base directory for the file store, which should have the "file" schema (e.g., "file:///path/to/directory").
-//
-// Returns:
-//
-//	An IFileStore instance representing the local file store.
 func NewLocalFileStore(uri string) IFileStore {
 	return &LocalFileStore{uri: uri}
 }
 
 // URI returns the base URI of the file store.
-//
-// Returns:
-//
-//	The base URI as a string.
 func (f *LocalFileStore) URI() string {
 	return f.uri
 }
 
 // List retrieves a list of files within the store that match a given regex filter.
-//
-// Parameters:
-//
-//	filter: A regular expression to match against file paths.
-//
-// Returns:
-//
-//	A slice of IFile instances that match the filter.
-//	An error if the listing operation fails.
-func (f *LocalFileStore) List(filter string) ([]IFile, error) {
+func (f *LocalFileStore) List(ctx context.Context, filter string) ([]IFile, error) {
 	var files []IFile
 	action := func(filePath string) {
 		files = append(files, NewLocalFile(filePath))
 	}
 
-	if err := f.Apply(filter, action); err != nil {
+	if err := f.Apply(ctx, filter, action); err != nil {
 		return nil, err
 	}
 	return files, nil
 }
 
 // Apply executes a given action on each file in the file store that matches a regex filter.
-//
-// Parameters:
-//
-//	filter: A regular expression to match against file paths.
-//	action: A function to apply to each matching file's URI.
-//
-// Returns:
-//
-//	An error if the apply operation fails.
-func (f *LocalFileStore) Apply(filter string, action func(string)) error {
+func (f *LocalFileStore) Apply(ctx context.Context, filter string, action func(string)) error {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if action == nil {
+		return nil
+	}
+
 	dirPath, err := f.getDirPath()
 	if err != nil {
 		return err
@@ -80,11 +58,14 @@ func (f *LocalFileStore) Apply(filter string, action func(string)) error {
 		return fmt.Errorf("invalid filter regex: %w", err)
 	}
 
-	return filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
+	return filepath.WalkDir(dirPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && regex.MatchString(path) {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if !d.IsDir() && regex.MatchString(path) {
 			action("file://" + path)
 		}
 		return nil
@@ -92,38 +73,30 @@ func (f *LocalFileStore) Apply(filter string, action func(string)) error {
 }
 
 // Exists checks if a file exists within the store. The URI can be absolute or relative to the store's base URI.
-//
-// Parameters:
-//
-//	uri: The URI of the file to check.
-//
-// Returns:
-//
-//	True if the file exists, false otherwise.
-func (f *LocalFileStore) Exists(uri string) bool {
-	fullUri := f.resolveUri(uri)
-	return NewLocalFile(fullUri).Exists()
+func (f *LocalFileStore) Exists(ctx context.Context, uri string) bool {
+	if normalizeContext(ctx).Err() != nil {
+		return false
+	}
+	fullUri, err := f.resolveAndValidateUri(uri)
+	if err != nil {
+		return false
+	}
+	return NewLocalFile(fullUri).Exists(ctx)
 }
 
 // Delete removes a file from the store. The URI can be absolute or relative to the store's base URI.
-//
-// Parameters:
-//
-//	uri: The URI of the file to delete.
-//
-// Returns:
-//
-//	An error if the deletion fails.
-func (f *LocalFileStore) Delete(uri string) error {
-	fullUri := f.resolveUri(uri)
-	return NewLocalFile(fullUri).Delete()
+func (f *LocalFileStore) Delete(ctx context.Context, uri string) error {
+	if err := normalizeContext(ctx).Err(); err != nil {
+		return err
+	}
+	fullUri, err := f.resolveAndValidateUri(uri)
+	if err != nil {
+		return err
+	}
+	return NewLocalFile(fullUri).Delete(ctx)
 }
 
 // Close releases any resources held by the file store. For LocalFileStore, this is a no-op.
-//
-// Returns:
-//
-//	Always returns nil.
 func (f *LocalFileStore) Close() error {
 	return nil
 }
@@ -137,11 +110,30 @@ func (f *LocalFileStore) getDirPath() (string, error) {
 	return parsedUrl.Path, nil
 }
 
-// resolveUri resolves a given URI against the store's base URI.
-// If the given URI is absolute, it's returned as is. Otherwise, it's combined with the store's base URI.
-func (f *LocalFileStore) resolveUri(uri string) string {
-	if strings.HasPrefix(uri, "file://") {
-		return uri
+// resolveAndValidateUri resolves a given URI against the store's base URI and
+// ensures the resulting path stays within the store's base directory.
+func (f *LocalFileStore) resolveAndValidateUri(uri string) (string, error) {
+	baseDir, err := f.getDirPath()
+	if err != nil {
+		return "", err
 	}
-	return CombineUri(f.uri, uri)
+	cleanBase := filepath.Clean(baseDir)
+
+	var targetPath string
+	if strings.HasPrefix(uri, "file://") {
+		parsedTarget, err := url.Parse(uri)
+		if err != nil {
+			return "", fmt.Errorf("invalid target URI: %w", err)
+		}
+		targetPath = filepath.Clean(parsedTarget.Path)
+	} else {
+		relURI := strings.TrimPrefix(uri, "/")
+		targetPath = filepath.Clean(filepath.Join(cleanBase, relURI))
+	}
+
+	rel, err := filepath.Rel(cleanBase, targetPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("path escapes store root: %s", uri)
+	}
+	return "file://" + targetPath, nil
 }

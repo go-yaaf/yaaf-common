@@ -71,9 +71,7 @@ func (lt LookupTable[T]) Len() int {
 
 // Clear removes all entries from the lookup table, making it empty.
 func (lt LookupTable[T]) Clear() {
-	for k := range lt {
-		delete(lt, k)
-	}
+	clear(lt)
 }
 
 // Contains checks if the given key exists in the lookup table.

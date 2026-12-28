@@ -38,10 +38,66 @@ type FilterFunction func(raw map[string]any, filter QueryFilter) bool
 
 // Get filter function implementing an operator and a value
 func testField(raw map[string]any, filter QueryFilter) bool {
-	if filter.IsActive() {
-		return operators[filter.GetOperator()](raw, filter)
-	} else {
+	if !filter.IsActive() {
 		return true
+	}
+	fn, ok := operators[filter.GetOperator()]
+	if !ok {
+		return false
+	}
+	return fn(raw, filter)
+}
+
+func toFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int8:
+		return float64(n), true
+	case int16:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint:
+		return float64(n), true
+	case uint8:
+		return float64(n), true
+	case uint16:
+		return float64(n), true
+	case uint32:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil
+	default:
+		f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", v)), 64)
+		return f, err == nil
+	}
+}
+
+func toInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case float32:
+		return int(n), true
+	default:
+		i, err := strconv.Atoi(strings.TrimSpace(fmt.Sprintf("%v", v)))
+		return i, err == nil
 	}
 }
 
@@ -201,16 +257,31 @@ func contains(raw map[string]any, filter QueryFilter) bool {
 
 	// Test for int array field
 	if arr, ok := entityVal.([]int); ok {
-		if val, e := strconv.Atoi(v1); e != nil {
+		val, e := strconv.Atoi(v1)
+		if e != nil {
 			return false
-		} else {
-			return collections.Include[int](arr, val)
 		}
+		return collections.Include[int](arr, val)
 	}
 
 	// Test for string array field
 	if arr, ok := entityVal.([]string); ok {
 		return collections.Include(arr, v1)
+	}
+
+	// Test for JSON-unmarshalled []any array field
+	if arr, ok := entityVal.([]any); ok {
+		f1, f1OK := toFloat64(v1)
+		for _, elem := range arr {
+			if fmt.Sprintf("%v", elem) == v1 {
+				return true
+			}
+			if f1OK {
+				if fe, feOK := toFloat64(elem); feOK && fe == f1 {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -220,27 +291,20 @@ func notContains(raw map[string]any, filter QueryFilter) bool {
 	return !contains(raw, filter)
 }
 
-// between (the expected value is comma-separated list of 2 values
+// between checks that a numeric field is within [val1, val2] inclusive.
 func between(raw map[string]any, filter QueryFilter) bool {
-
 	entityVal, ok := raw[filter.GetField()]
 	if !ok {
 		return false
 	}
-	v1 := fmt.Sprintf("%v", entityVal)
 
-	val1 := filter.GetStringValue(0)
-	val2 := filter.GetStringValue(1)
-
-	n1, e1 := strconv.Atoi(strings.TrimSpace(val1))
-	n2, e2 := strconv.Atoi(strings.TrimSpace(val2))
-	t0, e3 := strconv.Atoi(strings.TrimSpace(v1))
-
-	if e1 != nil || e2 != nil || e3 != nil {
+	t0, ok0 := toFloat64(entityVal)
+	n1, ok1 := toFloat64(filter.GetStringValue(0))
+	n2, ok2 := toFloat64(filter.GetStringValue(1))
+	if !ok0 || !ok1 || !ok2 {
 		return false
-	} else {
-		return n1 <= t0 && t0 <= n2
 	}
+	return n1 <= t0 && t0 <= n2
 }
 
 // isEmpty - field has no value
@@ -291,17 +355,13 @@ func withFlag(raw map[string]any, filter QueryFilter) bool {
 	if !ok {
 		return false
 	}
-	v1 := fmt.Sprintf("%v", entityVal)
-	v2 := filter.GetStringValue(0)
 
-	n1, e1 := strconv.Atoi(v1)
-	n2, e2 := strconv.Atoi(v2)
-
-	if e1 != nil || e2 != nil {
+	n1, ok1 := toInt(entityVal)
+	n2, ok2 := toInt(filter.GetStringValue(0))
+	if !ok1 || !ok2 {
 		return false
-	} else {
-		return (n1 & n2) == n2
 	}
+	return (n1 & n2) == n2
 }
 
 // withNoFlag - a field of type integer representing bit flags does not include a flag or set of flags
@@ -310,17 +370,13 @@ func withNoFlag(raw map[string]any, filter QueryFilter) bool {
 	if !ok {
 		return false
 	}
-	v1 := fmt.Sprintf("%v", entityVal)
-	v2 := filter.GetStringValue(0)
 
-	n1, e1 := strconv.Atoi(v1)
-	n2, e2 := strconv.Atoi(v2)
-
-	if e1 != nil || e2 != nil {
+	n1, ok1 := toInt(entityVal)
+	n2, ok2 := toInt(filter.GetStringValue(0))
+	if !ok1 || !ok2 {
 		return false
-	} else {
-		return (n1 & n2) == 0
 	}
+	return (n1 & n2) == 0
 }
 
 // endregion

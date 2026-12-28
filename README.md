@@ -82,6 +82,7 @@ The `IDatabase` interface abstracts standard CRUD and query operations for SQL-l
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common/database"
 	"github.com/go-yaaf/yaaf-common/entity"
@@ -101,6 +102,8 @@ func (u *User) TABLE() string { return "user" }
 func NewUser() entity.Entity { return &User{} }
 
 func main() {
+	ctx := context.Background()
+
 	// Use the in-memory database for demonstration
 	db, err := database.NewInMemoryDatabase()
 	if err != nil {
@@ -108,14 +111,14 @@ func main() {
 	}
 
 	// Create a new user (Insert returns the stored entity)
-	added, err := db.Insert(&User{Name: "John Doe", Age: 30})
+	added, err := db.Insert(ctx, &User{Name: "John Doe", Age: 30})
 	if err != nil {
 		panic(err)
 	}
 	fmt.Printf("Inserted user with ID: %s\n", added.ID())
 
 	// Get the user back — reads return an entity.Entity; type-assert to the concrete type
-	e, err := db.Get(NewUser, added.ID())
+	e, err := db.Get(ctx, NewUser, added.ID())
 	if err != nil {
 		panic(err)
 	}
@@ -123,11 +126,11 @@ func main() {
 	fmt.Printf("Retrieved user: %+v\n", retrievedUser)
 
 	// Query for users with age >= 30. Build the query from db.Query(factory),
-	// then execute it with Find(), which returns (list, total, error).
+	// then execute it with Find(ctx), which returns (list, total, error).
 	list, total, err := db.Query(NewUser).
 		Filter(database.F("age").Gte(30)).
 		Sort("name"). // ascending; use "name-" for descending
-		Find()
+		Find(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -147,6 +150,7 @@ The `IDatastore` interface is designed for NoSQL document-oriented databases.
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common/database"
 	"github.com/go-yaaf/yaaf-common/entity"
@@ -166,6 +170,8 @@ func (p *Product) TABLE() string { return "products" }
 func NewProduct() entity.Entity { return &Product{} }
 
 func main() {
+	ctx := context.Background()
+
 	// Use the in-memory datastore for demonstration
 	ds, err := database.NewInMemoryDatastore()
 	if err != nil {
@@ -173,14 +179,14 @@ func main() {
 	}
 
 	// Insert a new product (returns the stored entity)
-	added, err := ds.Insert(&Product{Name: "Laptop", Price: 1200.50})
+	added, err := ds.Insert(ctx, &Product{Name: "Laptop", Price: 1200.50})
 	if err != nil {
 		panic(err)
 	}
 	fmt.Printf("Inserted product with ID: %s\n", added.ID())
 
 	// Get the product back and type-assert to the concrete type
-	e, err := ds.Get(NewProduct, added.ID())
+	e, err := ds.Get(ctx, NewProduct, added.ID())
 	if err != nil {
 		panic(err)
 	}
@@ -198,12 +204,15 @@ The `IDataCache` interface abstracts key-value cache operations, ideal for use w
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 	"github.com/go-yaaf/yaaf-common/database"
 )
 
 func main() {
+	ctx := context.Background()
+
 	// Use the in-memory cache (the constructor takes no arguments)
 	cache, err := database.NewInMemoryDataCache()
 	if err != nil {
@@ -215,33 +224,33 @@ func main() {
 
 	// IDataCache is entity-oriented; use the *Raw methods to store raw bytes.
 	// The optional trailing argument sets a per-key expiration.
-	if err := cache.SetRaw(key, []byte(value), 5*time.Minute); err != nil {
+	if err := cache.SetRaw(ctx, key, []byte(value), 5*time.Minute); err != nil {
 		panic(err)
 	}
 	fmt.Printf("Set key '%s'\n", key)
 
 	// Get the raw value back
-	data, err := cache.GetRaw(key)
+	data, err := cache.GetRaw(ctx, key)
 	if err != nil {
 		panic(err)
 	}
 	fmt.Printf("Retrieved value: %s\n", string(data))
 
 	// Delete the value (note: the method is Del, not Delete)
-	if err := cache.Del(key); err != nil {
+	if err := cache.Del(ctx, key); err != nil {
 		panic(err)
 	}
 	fmt.Printf("Deleted key '%s'\n", key)
 
 	// Check existence
-	if exists, _ := cache.Exists(key); !exists {
+	if exists, _ := cache.Exists(ctx, key); !exists {
 		fmt.Printf("Key '%s' no longer exists\n", key)
 	}
 }
 
 // To cache full entities instead of raw bytes, use the entity-oriented methods:
-//   cache.Set("user:"+u.ID(), u, 5*time.Minute)
-//   e, err := cache.Get(NewUser, "user:"+u.ID()) // returns entity.Entity
+//   cache.Set(ctx, "user:"+u.ID(), u, 5*time.Minute)
+//   e, err := cache.Get(ctx, NewUser, "user:"+u.ID()) // returns entity.Entity
 ```
 
 ---
@@ -255,6 +264,7 @@ The `IMessageBus` interface provides an abstraction for both publish-subscribe a
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 	"github.com/go-yaaf/yaaf-common/messaging"
@@ -271,6 +281,8 @@ func handleMessage(msg messaging.IMessage) bool {
 }
 
 func main() {
+	ctx := context.Background()
+
 	// Use the in-memory message bus for demonstration
 	bus, err := messaging.NewInMemoryMessageBus()
 	if err != nil {
@@ -278,32 +290,32 @@ func main() {
 	}
 
 	// 1. Publish-Subscribe Example
-	// Subscribe(subscriptionName, messageFactory, callback, topics...)
+	// Subscribe(ctx, subscriptionName, messageFactory, callback, topics...)
 	topic := "my-topic"
-	sub, err := bus.Subscribe("demo-subscription", messageFactory, handleMessage, topic)
+	sub, err := bus.Subscribe(ctx, "demo-subscription", messageFactory, handleMessage, topic)
 	if err != nil {
 		panic(err)
 	}
 	fmt.Println("Subscribed to topic:", topic)
 
 	// Build a typed message with GetMessage[T](topic, payload) and publish it (variadic).
-	if err := bus.Publish(messaging.GetMessage[string](topic, "Hello Pub/Sub!")); err != nil {
+	if err := bus.Publish(ctx, messaging.GetMessage[string](topic, "Hello Pub/Sub!")); err != nil {
 		panic(err)
 	}
 	fmt.Println("Published message to topic:", topic)
 
 	time.Sleep(100 * time.Millisecond) // Wait for async handler
-	bus.Unsubscribe(sub)
+	bus.Unsubscribe(ctx, sub)
 
 	// 2. Queueing Example
 	queue := "my-queue"
-	if err := bus.Push(messaging.GetMessage[string](queue, "Hello Queue!")); err != nil {
+	if err := bus.Push(ctx, messaging.GetMessage[string](queue, "Hello Queue!")); err != nil {
 		panic(err)
 	}
 	fmt.Println("Pushed message to queue:", queue)
 
-	// Pop a message from the queue: Pop(messageFactory, timeout, queue...)
-	poppedMsg, err := bus.Pop(messageFactory, 1*time.Second, queue)
+	// Pop a message from the queue: Pop(ctx, messageFactory, timeout, queue...)
+	poppedMsg, err := bus.Pop(ctx, messageFactory, 1*time.Second, queue)
 	if err != nil {
 		panic(err)
 	}

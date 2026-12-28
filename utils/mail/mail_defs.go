@@ -1,9 +1,9 @@
 package mail
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"mime"
 	"net/url"
 	"os"
@@ -91,7 +91,7 @@ type IMailMessage interface {
 	AddAttachments(attachments ...MailMessageAttachment) IMailMessage
 	Attach(paths ...string) IMailMessage
 
-	Send() error
+	Send(ctx context.Context) error
 }
 
 // NewMailClient is a factory function that creates a new mail client based on the provided configuration.
@@ -121,13 +121,7 @@ func NewMailClient(config MailConfig) (IMailClient, error) {
 func getAttachment(path string) (MailMessageAttachment, error) {
 	var result MailMessageAttachment
 
-	file, err := os.Open(path)
-	if err != nil {
-		return result, fmt.Errorf("failed to open attachment file %s: %w", path, err)
-	}
-	defer file.Close()
-
-	content, err := io.ReadAll(file)
+	content, err := os.ReadFile(path)
 	if err != nil {
 		return result, fmt.Errorf("failed to read attachment file %s: %w", path, err)
 	}

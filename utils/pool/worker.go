@@ -13,37 +13,24 @@ type worker[T any] struct {
 	done      *sync.WaitGroup
 	readyPool chan chan Task[T]
 	work      chan Task[T]
-	quit      chan bool
+	quit      chan struct{}
+	stopOnce  sync.Once
 	callback  func(T)
 }
 
 // NewWorker creates and returns a new worker instance.
-//
-// Parameters:
-//
-//	id: The unique identifier for the worker.
-//	readyPool: A channel used to register the worker as ready to receive tasks.
-//	done: A WaitGroup to signal when the worker has finished its work.
-//
-// Returns:
-//
-//	A new worker instance.
 func NewWorker[T any](id int, readyPool chan chan Task[T], done *sync.WaitGroup) *worker[T] {
 	return &worker[T]{
 		id:        id,
 		done:      done,
 		readyPool: readyPool,
 		work:      make(chan Task[T]),
-		quit:      make(chan bool),
+		quit:      make(chan struct{}),
 	}
 }
 
 // Process executes a given task. It includes panic recovery to ensure the worker
 // does not crash unexpectedly. If a callback is provided, it is invoked with the task's result.
-//
-// Parameters:
-//
-//	task: The task to be processed.
 func (w *worker[T]) Process(task Task[T]) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -62,33 +49,31 @@ func (w *worker[T]) Process(task Task[T]) {
 
 // Start begins the worker's main loop in a new goroutine. The worker registers itself
 // with the ready pool and waits for tasks to be assigned. It can be stopped via the quit channel.
-//
-// Parameters:
-//
-//	callback: A function to be called with the result of each processed task.
 func (w *worker[T]) Start(callback func(T)) {
 	w.callback = callback
+	w.done.Add(1)
 	go func() {
-		w.done.Add(1)
 		defer w.done.Done()
 
 		for {
-			// Register with the ready pool to signal availability.
-			w.readyPool <- w.work
+			select {
+			case w.readyPool <- w.work:
+			case <-w.quit:
+				return
+			}
 			select {
 			case task := <-w.work:
-				// Received a task, process it.
 				w.Process(task)
 			case <-w.quit:
-				// Received a quit signal, exit the loop.
 				return
 			}
 		}
 	}()
 }
 
-// Stop sends a signal to the worker to stop its processing loop.
-// The worker will finish its current task before stopping.
+// Stop signals the worker to stop its processing loop. It is safe to call multiple times.
 func (w *worker[T]) Stop() {
-	w.quit <- true
+	w.stopOnce.Do(func() {
+		close(w.quit)
+	})
 }

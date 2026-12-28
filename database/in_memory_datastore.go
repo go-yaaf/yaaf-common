@@ -1,10 +1,12 @@
 package database
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync"
 
-	. "github.com/go-yaaf/yaaf-common/entity"
+	"github.com/go-yaaf/yaaf-common/entity"
 	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/utils"
 )
@@ -18,12 +20,31 @@ const (
 // InMemoryDatastore represents an in-memory implementation of the IDatastore interface.
 // It uses a map to store data (simulating tables/collections) and is primarily used for testing and development.
 type InMemoryDatastore struct {
+	mu sync.RWMutex
 	Db map[string]ITable `json:"db"` // Db is a map of collection names to ITable instances.
 }
 
 // resolveTableName determines the table name for a given entity.
-func (d *InMemoryDatastore) resolveTableName(entity Entity, keys ...string) string {
-	return tableName(entity.TABLE(), keys...)
+func (d *InMemoryDatastore) resolveTableName(ent entity.Entity, keys ...string) string {
+	return tableName(ent.TABLE(), keys...)
+}
+
+func (d *InMemoryDatastore) getTable(name string) (ITable, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	tbl, ok := d.Db[name]
+	return tbl, ok
+}
+
+func (d *InMemoryDatastore) getOrCreateTable(name string) ITable {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if tbl, ok := d.Db[name]; ok {
+		return tbl
+	}
+	tbl := NewInMemTable()
+	d.Db[name] = tbl
+	return tbl
 }
 
 // indexName resolves index name from entity name (alias for tableName for backward compatibility).
@@ -42,8 +63,11 @@ func NewInMemoryDatastore() (IDatastore, error) {
 	}, nil
 }
 
-// Ping tests the datastore connectivity (always returns nil for in-memory datastore).
-func (d *InMemoryDatastore) Ping(retries uint, intervalInSeconds uint) error {
+// Ping tests the datastore connectivity (always returns nil for in-memory datastore unless ctx is cancelled).
+func (d *InMemoryDatastore) Ping(ctx context.Context, retries uint, intervalInSeconds uint) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	logger.Debug("Pinging %d times with %d interval", retries, intervalInSeconds)
 	return nil
 }
@@ -54,11 +78,9 @@ func (d *InMemoryDatastore) Close() error {
 	return nil
 }
 
-// CloneDatastore creates a copy of the current datastore instance.
+// CloneDatastore returns a shared reference to the current datastore instance.
 func (d *InMemoryDatastore) CloneDatastore() (IDatastore, error) {
-	return &InMemoryDatastore{
-		Db: d.Db,
-	}, nil
+	return d, nil
 }
 
 // endregion
@@ -66,40 +88,47 @@ func (d *InMemoryDatastore) CloneDatastore() (IDatastore, error) {
 // region Datastore Basic CRUD methods ---------------------------------------------------------------------------------
 
 // Get retrieves a single entity by its ID.
-func (d *InMemoryDatastore) Get(factory EntityFactory, entityID string, keys ...string) (result Entity, err error) {
-	entity := factory()
-	tableName := d.resolveTableName(entity, keys...)
-	if table, ok := d.Db[tableName]; ok {
-		return table.Get(entityID)
-	} else {
-		return nil, fmt.Errorf("collection not found: %s", tableName)
+func (d *InMemoryDatastore) Get(ctx context.Context, factory entity.EntityFactory, entityID string, keys ...string) (result entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
+	ent := factory()
+	name := d.resolveTableName(ent, keys...)
+	if table, ok := d.getTable(name); ok {
+		return table.Get(entityID)
+	}
+	return nil, fmt.Errorf("collection not found: %s", name)
 }
 
 // List retrieves a list of entities by their IDs.
-func (d *InMemoryDatastore) List(factory EntityFactory, entityIDs []string, keys ...string) (list []Entity, err error) {
-	entity := factory()
-	tableName := d.resolveTableName(entity, keys...)
+func (d *InMemoryDatastore) List(ctx context.Context, factory entity.EntityFactory, entityIDs []string, keys ...string) (list []entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	ent := factory()
+	name := d.resolveTableName(ent, keys...)
 
-	list = make([]Entity, 0)
+	list = make([]entity.Entity, 0, len(entityIDs))
 
-	if table, ok := d.Db[tableName]; ok {
+	if table, ok := d.getTable(name); ok {
 		for _, id := range entityIDs {
-			if ent, err := table.Get(id); err == nil {
-				list = append(list, ent)
+			if item, err := table.Get(id); err == nil {
+				list = append(list, item)
 			}
 		}
-	} else {
-		return list, fmt.Errorf("collection not found: %s", tableName)
+		return list, nil
 	}
-	return
+	return list, fmt.Errorf("collection not found: %s", name)
 }
 
 // Exists checks if an entity exists by its ID.
-func (d *InMemoryDatastore) Exists(factory EntityFactory, entityID string, keys ...string) (result bool, err error) {
-	entity := factory()
-	tableName := d.resolveTableName(entity, keys...)
-	if table, ok := d.Db[tableName]; ok {
+func (d *InMemoryDatastore) Exists(ctx context.Context, factory entity.EntityFactory, entityID string, keys ...string) (result bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	ent := factory()
+	name := d.resolveTableName(ent, keys...)
+	if table, ok := d.getTable(name); ok {
 		if _, err := table.Get(entityID); err == nil {
 			return true, nil
 		}
@@ -108,116 +137,143 @@ func (d *InMemoryDatastore) Exists(factory EntityFactory, entityID string, keys 
 }
 
 // Insert inserts a new entity into the datastore.
-func (d *InMemoryDatastore) Insert(entity Entity) (added Entity, err error) {
-	tableName := d.resolveTableName(entity, entity.KEY())
-	if _, ok := d.Db[tableName]; !ok {
-		d.Db[tableName] = NewInMemTable()
+func (d *InMemoryDatastore) Insert(ctx context.Context, ent entity.Entity) (added entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
-	return d.Db[tableName].Insert(entity)
+	name := d.resolveTableName(ent, ent.KEY())
+	return d.getOrCreateTable(name).Insert(ent)
 }
 
 // Update updates an existing entity in the datastore.
-func (d *InMemoryDatastore) Update(entity Entity) (updated Entity, err error) {
-	tableName := d.resolveTableName(entity, entity.KEY())
-	if table, ok := d.Db[tableName]; ok {
-		return table.Update(entity)
-	} else {
-		return nil, fmt.Errorf("collection not found: %s", tableName)
+func (d *InMemoryDatastore) Update(ctx context.Context, ent entity.Entity) (updated entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
+	name := d.resolveTableName(ent, ent.KEY())
+	if table, ok := d.getTable(name); ok {
+		return table.Update(ent)
+	}
+	return nil, fmt.Errorf("collection not found: %s", name)
 }
 
 // Upsert inserts or updates an entity in the datastore.
-func (d *InMemoryDatastore) Upsert(entity Entity) (updated Entity, err error) {
-	tableName := d.resolveTableName(entity, entity.KEY())
-	if _, ok := d.Db[tableName]; !ok {
-		d.Db[tableName] = NewInMemTable()
+func (d *InMemoryDatastore) Upsert(ctx context.Context, ent entity.Entity) (updated entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
-	if _, err := d.Db[tableName].Get(entity.ID()); err == nil {
-		return d.Db[tableName].Update(entity)
-	} else {
-		return d.Db[tableName].Insert(entity)
+	name := d.resolveTableName(ent, ent.KEY())
+	tbl := d.getOrCreateTable(name)
+	if _, err := tbl.Get(ent.ID()); err == nil {
+		return tbl.Update(ent)
 	}
+	return tbl.Insert(ent)
 }
 
 // Delete deletes an entity from the datastore by its ID.
-func (d *InMemoryDatastore) Delete(factory EntityFactory, entityID string, keys ...string) (err error) {
-	entity := factory()
-	tableName := d.resolveTableName(entity, keys...)
-	if table, ok := d.Db[tableName]; ok {
-		return table.Delete(entityID)
-	} else {
-		return fmt.Errorf("collection not found: %s", tableName)
+func (d *InMemoryDatastore) Delete(ctx context.Context, factory entity.EntityFactory, entityID string, keys ...string) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
+	ent := factory()
+	name := d.resolveTableName(ent, keys...)
+	if table, ok := d.getTable(name); ok {
+		return table.Delete(entityID)
+	}
+	return fmt.Errorf("collection not found: %s", name)
 }
 
 // BulkInsert inserts multiple entities into the datastore.
-func (d *InMemoryDatastore) BulkInsert(entities []Entity) (affected int64, err error) {
+func (d *InMemoryDatastore) BulkInsert(ctx context.Context, entities []entity.Entity) (affected int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	if len(entities) == 0 {
 		return 0, nil
 	}
 	for _, ent := range entities {
-		if _, err := d.Insert(ent); err == nil {
-			affected += 1
+		if err := checkContext(ctx); err != nil {
+			return affected, err
+		}
+		if _, err := d.Insert(ctx, ent); err == nil {
+			affected++
 		}
 	}
 	return affected, nil
 }
 
 // BulkUpdate updates multiple entities in the datastore.
-func (d *InMemoryDatastore) BulkUpdate(entities []Entity) (affected int64, err error) {
+func (d *InMemoryDatastore) BulkUpdate(ctx context.Context, entities []entity.Entity) (affected int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	if len(entities) == 0 {
 		return 0, nil
 	}
 	for _, ent := range entities {
-		if _, err := d.Update(ent); err == nil {
-			affected += 1
+		if err := checkContext(ctx); err != nil {
+			return affected, err
+		}
+		if _, err := d.Update(ctx, ent); err == nil {
+			affected++
 		}
 	}
 	return affected, nil
 }
 
 // BulkUpsert inserts or updates multiple entities in the datastore.
-func (d *InMemoryDatastore) BulkUpsert(entities []Entity) (affected int64, err error) {
+func (d *InMemoryDatastore) BulkUpsert(ctx context.Context, entities []entity.Entity) (affected int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	if len(entities) == 0 {
 		return 0, nil
 	}
 	for _, ent := range entities {
-		if _, err := d.Upsert(ent); err == nil {
-			affected += 1
+		if err := checkContext(ctx); err != nil {
+			return affected, err
+		}
+		if _, err := d.Upsert(ctx, ent); err == nil {
+			affected++
 		}
 	}
 	return affected, nil
 }
 
 // BulkDelete deletes multiple entities from the datastore by their IDs.
-func (d *InMemoryDatastore) BulkDelete(factory EntityFactory, entityIDs []string, keys ...string) (affected int64, err error) {
+func (d *InMemoryDatastore) BulkDelete(ctx context.Context, factory entity.EntityFactory, entityIDs []string, keys ...string) (affected int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	if len(entityIDs) == 0 {
 		return 0, nil
 	}
 	for _, entityID := range entityIDs {
-		if err := d.Delete(factory, entityID, keys...); err == nil {
-			affected += 1
+		if err := checkContext(ctx); err != nil {
+			return affected, err
+		}
+		if err := d.Delete(ctx, factory, entityID, keys...); err == nil {
+			affected++
 		}
 	}
 	return affected, nil
 }
 
 // SetField updates a single field of an entity.
-func (d *InMemoryDatastore) SetField(factory EntityFactory, entityID string, field string, value any, keys ...string) (err error) {
-	fields := make(map[string]any)
-	fields[field] = value
-	return d.SetFields(factory, entityID, fields, keys...)
+func (d *InMemoryDatastore) SetField(ctx context.Context, factory entity.EntityFactory, entityID string, field string, value any, keys ...string) (err error) {
+	fields := map[string]any{field: value}
+	return d.SetFields(ctx, factory, entityID, fields, keys...)
 }
 
 // SetFields updates multiple fields of an entity.
-func (d *InMemoryDatastore) SetFields(factory EntityFactory, entityID string, fields map[string]any, keys ...string) (err error) {
-	entity, fe := d.Get(factory, entityID, keys...)
+func (d *InMemoryDatastore) SetFields(ctx context.Context, factory entity.EntityFactory, entityID string, fields map[string]any, keys ...string) (err error) {
+	ent, fe := d.Get(ctx, factory, entityID, keys...)
 	if fe != nil {
 		return fe
 	}
 
 	// convert entity to Json
-	js, fe := utils.JsonUtils().ToJson(entity)
+	js, fe := utils.JsonUtils().ToJson(ent)
 	if fe != nil {
 		return fe
 	}
@@ -232,33 +288,36 @@ func (d *InMemoryDatastore) SetFields(factory EntityFactory, entityID string, fi
 		return fe
 	}
 
-	_, fe = d.Update(toSet)
+	_, fe = d.Update(ctx, toSet)
 	return fe
 }
 
 // BulkSetFields updates a specific field of multiple entities in a single transaction.
-func (d *InMemoryDatastore) BulkSetFields(factory EntityFactory, field string, values map[string]any, keys ...string) (affected int64, error error) {
-	list, _, fe := d.Query(factory).Find(keys...)
+func (d *InMemoryDatastore) BulkSetFields(ctx context.Context, factory entity.EntityFactory, field string, values map[string]any, keys ...string) (affected int64, error error) {
+	list, _, fe := d.Query(factory).Find(ctx, keys...)
 	if fe != nil {
 		return 0, fe
 	}
 
 	// convert entity to Json
 	count := 0
-	for _, entity := range list {
-		js, err := utils.JsonUtils().ToJson(entity)
+	for _, ent := range list {
+		if err := checkContext(ctx); err != nil {
+			return int64(count), err
+		}
+		val, ok := values[ent.ID()]
+		if !ok {
+			continue
+		}
+		js, err := utils.JsonUtils().ToJson(ent)
 		if err != nil {
 			return 0, err
 		}
 
-		// set field
-		if val, ok := values[entity.ID()]; ok {
-			js[field] = val
-
-			if toSet, _ := utils.JsonUtils().FromJson(factory, js); toSet != nil {
-				if _, er := d.Update(toSet); er == nil {
-					count += 1
-				}
+		js[field] = val
+		if toSet, _ := utils.JsonUtils().FromJson(factory, js); toSet != nil {
+			if _, er := d.Update(ctx, toSet); er == nil {
+				count++
 			}
 		}
 	}
@@ -266,7 +325,7 @@ func (d *InMemoryDatastore) BulkSetFields(factory EntityFactory, field string, v
 }
 
 // Query creates a new query builder for the specified entity factory.
-func (d *InMemoryDatastore) Query(factory EntityFactory) IQuery {
+func (d *InMemoryDatastore) Query(factory entity.EntityFactory) IQuery {
 	return &inMemoryDatastoreQuery{
 		db:         d,
 		factory:    factory,
@@ -274,7 +333,7 @@ func (d *InMemoryDatastore) Query(factory EntityFactory) IQuery {
 		anyFilters: make([][]QueryFilter, 0),
 		ascOrders:  make([]any, 0),
 		descOrders: make([]any, 0),
-		callbacks:  make([]func(in Entity) Entity, 0),
+		callbacks:  make([]func(in entity.Entity) entity.Entity, 0),
 		limit:      100,
 		page:       0,
 	}
@@ -285,34 +344,40 @@ func (d *InMemoryDatastore) Query(factory EntityFactory) IQuery {
 // region Datastore Index methods --------------------------------------------------------------------------------------
 
 // IndexExists tests if index exists
-func (d *InMemoryDatastore) IndexExists(indexName string) (exists bool) {
-	if _, ok := d.Db[indexName]; ok {
-		return true
-	} else {
+func (d *InMemoryDatastore) IndexExists(ctx context.Context, indexName string) (exists bool) {
+	if err := checkContext(ctx); err != nil {
 		return false
 	}
+	_, ok := d.getTable(indexName)
+	return ok
 }
 
 // CreateIndex creates an index on the specified fields (no-op for in-memory datastore).
-func (d *InMemoryDatastore) CreateIndex(indexName string) (name string, err error) {
-	// Create index
-	if _, ok := d.Db[indexName]; !ok {
-		d.Db[indexName] = &InMemoryTable{DbTable: make(map[string]Entity)}
+func (d *InMemoryDatastore) CreateIndex(ctx context.Context, indexName string) (name string, err error) {
+	if err := checkContext(ctx); err != nil {
+		return "", err
 	}
+	d.getOrCreateTable(indexName)
 	return indexName, nil
 }
 
 // CreateEntityIndex creates an index for the entity (no-op for in-memory datastore).
-func (d *InMemoryDatastore) CreateEntityIndex(factory EntityFactory, key string) (name string, err error) {
-	idxName := d.resolveTableName(factory(), key)
-	if _, ok := d.Db[idxName]; !ok {
-		d.Db[idxName] = NewInMemTable()
+func (d *InMemoryDatastore) CreateEntityIndex(ctx context.Context, factory entity.EntityFactory, key string) (name string, err error) {
+	if err := checkContext(ctx); err != nil {
+		return "", err
 	}
+	idxName := d.resolveTableName(factory(), key)
+	d.getOrCreateTable(idxName)
 	return idxName, nil
 }
 
-// ListIndices retrieves a list of existing indices (returns empty list for in-memory datastore).
-func (d *InMemoryDatastore) ListIndices(pattern string) (map[string]int, error) {
+// ListIndices retrieves a list of existing indices.
+func (d *InMemoryDatastore) ListIndices(ctx context.Context, pattern string) (map[string]int, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	result := make(map[string]int)
 	for name, table := range d.Db {
 		if strings.Contains(name, pattern) {
@@ -323,27 +388,38 @@ func (d *InMemoryDatastore) ListIndices(pattern string) (map[string]int, error) 
 }
 
 // DropIndex drops an index (no-op for in-memory datastore).
-func (d *InMemoryDatastore) DropIndex(indexName string) (ack bool, err error) {
+func (d *InMemoryDatastore) DropIndex(ctx context.Context, indexName string) (ack bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if _, ok := d.Db[indexName]; !ok {
 		return false, nil
-	} else {
-		delete(d.Db, indexName)
-		return true, nil
 	}
+	delete(d.Db, indexName)
+	return true, nil
 }
 
 // PurgeIndex removes all data from an index (truncate).
-func (d *InMemoryDatastore) PurgeIndex(indexName string) (ack bool, err error) {
+func (d *InMemoryDatastore) PurgeIndex(ctx context.Context, indexName string) (ack bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if _, ok := d.Db[indexName]; !ok {
 		return false, nil
-	} else {
-		delete(d.Db, indexName)
-		return true, nil
 	}
+	delete(d.Db, indexName)
+	return true, nil
 }
 
 // ExecuteQuery executes a native query (not implemented).
-func (d *InMemoryDatastore) ExecuteQuery(source string, query string, args ...any) ([]Json, error) {
+func (d *InMemoryDatastore) ExecuteQuery(ctx context.Context, source string, query string, args ...any) ([]entity.Json, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("not yet implemented")
 }
 

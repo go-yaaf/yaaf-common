@@ -4,27 +4,45 @@
 name: Test and Publish
 env:
   major: 1
-  minor: 2
+  minor: 3
 on:
   push:
     branches: [ "main" ]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # ensures tags are fetched
 
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: 1.24.x
+        go-version: 1.26.x
 
     - name: Get dependencies
       run: go get -v -t ./...
 
     - name: Test
-      run: go test -v ./...
+      run: go test -race -v ./...
+
+    - name: Compute next version
+      id: version
+      run: |
+        prefix="v${{ env.major }}.${{ env.minor }}."
+        last=$(git tag -l "${prefix}*" --sort=-v:refname | head -n 1)
+        if [ -z "$last" ]; then
+          patch=1
+        else
+          patch=$(( ${last#${prefix}} + 1 ))
+        fi
+        echo "tag=${prefix}${patch}" >> "$GITHUB_OUTPUT"
 
     - name: Create Release
       id: create_release
@@ -32,12 +50,12 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        tag_name: v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}
-        release_name: v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}
+        tag_name: ${{ steps.version.outputs.tag }}
+        release_name: ${{ steps.version.outputs.tag }}
         draft: false
         prerelease: false
 
     - name: Update Go package repository
-      run: curl https://proxy.golang.org/github.com/go-yaaf/yaaf-common/@v/v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}.info
+      run: curl https://proxy.golang.org/github.com/go-yaaf/yaaf-common/@v/${{ steps.version.outputs.tag }}.info
       env:
         GOPROXY: proxy.golang.org

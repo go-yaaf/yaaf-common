@@ -2,8 +2,8 @@ package utils
 
 import (
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
-	"hash/fnv"
 	"sync"
 )
 
@@ -32,7 +32,7 @@ func HashUtils() *HashUtilsStruct {
 
 // region Hash functions -----------------------------------------------------------------------------------------------
 
-// Hash computes a 32-bit FNV-1a hash of a given string.
+// Hash computes a 32-bit FNV-1a hash of a given string without heap allocations.
 // FNV (Fowler-Noll-Vo) is a non-cryptographic hash function known for its speed and low collision rate.
 //
 // Parameters:
@@ -43,14 +43,23 @@ func HashUtils() *HashUtilsStruct {
 //
 //	A uint32 representing the FNV-1a hash of the string.
 func (t *HashUtilsStruct) Hash(s string) uint32 {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(s))
-	return h.Sum32()
+	const (
+		offset32 uint32 = 2166136261
+		prime32  uint32 = 16777619
+	)
+	h := offset32
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= prime32
+	}
+	return h
 }
 
 // HashStringToString computes the SHA-1 hash of a string and returns it as a base64-encoded string.
 // SHA-1 is a cryptographic hash function, though it is no longer considered secure for cryptographic purposes.
 // It is still suitable for non-security-related applications like generating unique identifiers.
+//
+// Deprecated: Use HashSHA256 for cryptographic hashing; SHA-1 is cryptographically weak.
 //
 // Parameters:
 //
@@ -63,6 +72,12 @@ func (t *HashUtilsStruct) HashStringToString(s string) string {
 	h := sha1.New()
 	_, _ = h.Write([]byte(s))
 	return base64.RawStdEncoding.EncodeToString(h.Sum(nil))
+}
+
+// HashSHA256 computes the SHA-256 hash of a string and returns it as a raw, standard base64-encoded string.
+func (t *HashUtilsStruct) HashSHA256(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
 // endregion

@@ -11,7 +11,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -46,7 +45,9 @@ const (
 
 	CfgBigQueryUri            = "BIG_QUERY_URI"    // BigQuery URI in form of "bq://project-id:dataset-id"
 	CfgBigQueryBatchSize      = "BQ_BATCH_SIZE"    // Holds BQ batch size for bulk operations
-	CfgBigQueryBatchTimeouSec = "BQ_BATCH_TIMEOUT" // Holds BQ ime out in seconds for bulk operations
+	CfgBigQueryBatchTimeoutSec = "BQ_BATCH_TIMEOUT" // Holds BQ timeout in seconds for bulk operations
+	// Deprecated: Use CfgBigQueryBatchTimeoutSec.
+	CfgBigQueryBatchTimeouSec = CfgBigQueryBatchTimeoutSec
 
 	// CfgEnableMessageOrdering is set to true to ensure that messages with the same ordering key are delivered in the order they were published.
 	// This is crucial for use cases where the order of messages is important for correct processing.
@@ -74,7 +75,7 @@ const (
 	// of messages that can be held in memory at a time. If set to 0, the
 	// default is DefaultReceiveSettings.MaxOutstandingBytes. A negative
 	// value indicates no limit on the byte size of unprocessed messages.
-	CfgPubSubMaxOutstandingBytes = "PUSUB_MAX_OUTSTANDING_BYTES"
+	CfgPubSubMaxOutstandingBytes = "PUBSUB_MAX_OUTSTANDING_BYTES"
 
 	// CfgPubSubAckDeadline defines the acknowledgment (ack) deadline for messages in GCP Pub/Sub.
 	// This setting specifies the maximum amount of time the subscriber has to acknowledge a received message
@@ -113,6 +114,7 @@ var initOnce sync.Once
 var baseCfg *BaseConfig
 
 type BaseConfig struct {
+	mu        sync.RWMutex
 	cfg       map[string]string
 	startTime entity.Timestamp
 }
@@ -133,11 +135,11 @@ func newBaseConfig() *BaseConfig {
 		CfgWsWriteCompress:              "true",
 		CfgWsPongTimeoutSec:             "5",
 		CfgWsWriteTimeoutSec:            "5",
-		CfgPubSubNumOfGoroutines:        fmt.Sprintf("%d", DefaultPubSubNumOfGoroutines),
-		CfgPubSubMaxOutstandingMessages: fmt.Sprintf("%d", DefaultPubSubMaxOutstandingMessages),
-		CfgPubSubMaxOutstandingBytes:    fmt.Sprintf("%d", DefaultPubSubMaxOutstandingBytes),
-		CfgEnableMessageOrdering:        fmt.Sprintf("%t", DefaultEnableMessageOrdering),
-		CfgEnableGoRuntimeProfiler:      fmt.Sprintf("%t", DefaultEnableGoRuntimeProfiler),
+		CfgPubSubNumOfGoroutines:        strconv.Itoa(DefaultPubSubNumOfGoroutines),
+		CfgPubSubMaxOutstandingMessages: strconv.Itoa(DefaultPubSubMaxOutstandingMessages),
+		CfgPubSubMaxOutstandingBytes:    strconv.Itoa(DefaultPubSubMaxOutstandingBytes),
+		CfgEnableMessageOrdering:        strconv.FormatBool(DefaultEnableMessageOrdering),
+		CfgEnableGoRuntimeProfiler:      strconv.FormatBool(DefaultEnableGoRuntimeProfiler),
 		CfgGoRuntimeProfilerAddr:        DefaultGoRuntimeProfilerAddr,
 		CfgDatabaseUri:                  "",
 		CfgDatastoreUri:                 "",
@@ -145,12 +147,12 @@ func newBaseConfig() *BaseConfig {
 		CfgDataCacheUri:                 "",
 		CfgStreamingUri:                 "",
 		CfgRdsInstanceName:              "",
-		CfgMaxDbConnections:             fmt.Sprintf("%d", DefaultMaxDbConnections),
+		CfgMaxDbConnections:             strconv.Itoa(DefaultMaxDbConnections),
 		CfgPubSubAckDeadline:            strconv.Itoa(DefaultPubSubAckDeadline),
 
-		CfgBigQueryUri:            "",
-		CfgBigQueryBatchSize:      fmt.Sprintf("%d", DefaultBqBatchSize),
-		CfgBigQueryBatchTimeouSec: fmt.Sprintf("%d", DefaultBqBatchTimeoutSec),
+		CfgBigQueryUri:             "",
+		CfgBigQueryBatchSize:       strconv.Itoa(DefaultBqBatchSize),
+		CfgBigQueryBatchTimeoutSec: strconv.Itoa(DefaultBqBatchTimeoutSec),
 
 		CfgUnderTest: "false",
 	}
@@ -173,7 +175,9 @@ func Get() *BaseConfig {
 
 // GetAllVars gets a map of all the configuration variables and values
 func (c *BaseConfig) GetAllVars() map[string]string {
-	result := make(map[string]string)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	result := make(map[string]string, len(c.cfg))
 	for key, value := range c.cfg {
 		result[key] = value
 	}
@@ -182,7 +186,8 @@ func (c *BaseConfig) GetAllVars() map[string]string {
 
 // GetAllKeysSorted gets a list of all the configuration keys
 func (c *BaseConfig) GetAllKeysSorted() []string {
-
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	keys := make([]string, 0, len(c.cfg))
 	for k := range c.cfg {
 		keys = append(keys, k)
@@ -193,14 +198,23 @@ func (c *BaseConfig) GetAllKeysSorted() []string {
 
 // AddConfigVar adds or updates configuration variable
 func (c *BaseConfig) AddConfigVar(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.cfg[key] = value
 }
 
 // ScanEnvVariables scans all environment variables and map their values to existing configuration keys
 func (c *BaseConfig) ScanEnvVariables() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for key := range c.cfg {
 		if tmp := os.Getenv(key); tmp != "" {
 			c.cfg[key] = tmp
+		}
+	}
+	if os.Getenv(CfgPubSubMaxOutstandingBytes) == "" {
+		if legacy := os.Getenv("PUSUB_MAX_OUTSTANDING_BYTES"); legacy != "" {
+			c.cfg[CfgPubSubMaxOutstandingBytes] = legacy
 		}
 	}
 }
@@ -208,8 +222,11 @@ func (c *BaseConfig) ScanEnvVariables() {
 // GetIntParamValueOrDefault gets environment variable as int
 func (c *BaseConfig) GetIntParamValueOrDefault(key string, defaultValue int) (val int) {
 	val = defaultValue
-	if len(c.cfg[key]) > 0 {
-		if v, err := strconv.Atoi(c.cfg[key]); err == nil {
+	c.mu.RLock()
+	raw := c.cfg[key]
+	c.mu.RUnlock()
+	if len(raw) > 0 {
+		if v, err := strconv.Atoi(raw); err == nil {
 			val = v
 		}
 	}
@@ -219,8 +236,11 @@ func (c *BaseConfig) GetIntParamValueOrDefault(key string, defaultValue int) (va
 // GetStringParamValueOrDefault gets environment variable as string
 func (c *BaseConfig) GetStringParamValueOrDefault(key string, defaultValue string) (val string) {
 	val = defaultValue
-	if len(c.cfg[key]) > 0 {
-		val = c.cfg[key]
+	c.mu.RLock()
+	raw := c.cfg[key]
+	c.mu.RUnlock()
+	if len(raw) > 0 {
+		val = raw
 	}
 	return
 }
@@ -228,8 +248,13 @@ func (c *BaseConfig) GetStringParamValueOrDefault(key string, defaultValue strin
 // GetInt64ParamValueOrDefault gets environment variable as int64
 func (c *BaseConfig) GetInt64ParamValueOrDefault(key string, defaultValue int64) (val int64) {
 	val = defaultValue
-	if len(c.cfg[key]) > 0 {
-		val, _ = strconv.ParseInt(c.cfg[key], 10, 64)
+	c.mu.RLock()
+	raw := c.cfg[key]
+	c.mu.RUnlock()
+	if len(raw) > 0 {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			val = v
+		}
 	}
 	return
 }
@@ -237,8 +262,11 @@ func (c *BaseConfig) GetInt64ParamValueOrDefault(key string, defaultValue int64)
 // GetBoolParamValueOrDefault gets environment variable as bool
 func (c *BaseConfig) GetBoolParamValueOrDefault(key string, defaultValue bool) (val bool) {
 	val = defaultValue
-	if len(c.cfg[key]) > 0 {
-		tmp := strings.ToLower(c.cfg[key])
+	c.mu.RLock()
+	raw := c.cfg[key]
+	c.mu.RUnlock()
+	if len(raw) > 0 {
+		tmp := strings.ToLower(raw)
 		val = tmp == "true" || tmp == "1"
 	}
 	return
@@ -304,9 +332,15 @@ func (c *BaseConfig) HttpWriteTimeoutMs() int {
 	return c.GetIntParamValueOrDefault(CfgHttpWriteTimeoutMs, 3000)
 }
 
-// WsKeepALiveInterval gets web socket keep alive interval (in seconds)
-func (c *BaseConfig) WsKeepALiveInterval() int64 {
+// WsKeepAliveInterval gets web socket keep alive interval (in seconds)
+func (c *BaseConfig) WsKeepAliveInterval() int64 {
 	return c.GetInt64ParamValueOrDefault(CfgWsKeepAliveSec, -1)
+}
+
+// WsKeepALiveInterval gets web socket keep alive interval (in seconds)
+// Deprecated: Use WsKeepAliveInterval.
+func (c *BaseConfig) WsKeepALiveInterval() int64 {
+	return c.WsKeepAliveInterval()
 }
 
 // WsReadBufferSizeBytes gets web socket read buffer size
@@ -388,8 +422,14 @@ func (c *BaseConfig) BigQueryUri() string {
 func (c *BaseConfig) BigQueryBatchSize() int {
 	return c.GetIntParamValueOrDefault(CfgBigQueryBatchSize, DefaultBqBatchSize)
 }
+// BigQueryBatchTimeoutSec returns the configured BigQuery batch timeout in seconds.
+func (c *BaseConfig) BigQueryBatchTimeoutSec() int {
+	return c.GetIntParamValueOrDefault(CfgBigQueryBatchTimeoutSec, DefaultBqBatchTimeoutSec)
+}
+
+// Deprecated: Use BigQueryBatchTimeoutSec.
 func (c *BaseConfig) CfgBigQueryBatchTimeoutSec() int {
-	return c.GetIntParamValueOrDefault(CfgBigQueryBatchTimeouSec, DefaultBqBatchTimeoutSec)
+	return c.BigQueryBatchTimeoutSec()
 }
 
 func (c *BaseConfig) UnderTest() bool {

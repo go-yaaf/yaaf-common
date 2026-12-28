@@ -14,11 +14,12 @@ import (
 type StringUtilsStruct struct {
 }
 
+var stringUtilsSingleton = &StringUtilsStruct{}
+
 // StringUtils is a factory method that returns a singleton instance of StringUtilsStruct.
 // This provides a single point of access to the string utilities.
 func StringUtils() *StringUtilsStruct {
-	// Note: In a highly concurrent application, consider using sync.Once for thread-safe singleton initialization.
-	return &StringUtilsStruct{}
+	return stringUtilsSingleton
 }
 
 // endregion
@@ -43,6 +44,7 @@ func StringUtils() *StringUtilsStruct {
 //	A string containing the equivalent regular expression.
 func (t *StringUtilsStruct) WildCardToRegexp(pattern string) string {
 	var result strings.Builder
+	result.Grow(len(pattern) + 8)
 	result.WriteString("^")
 
 	// Split the pattern by the '*' wildcard.

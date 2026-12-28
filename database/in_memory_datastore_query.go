@@ -1,30 +1,31 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	. "github.com/go-yaaf/yaaf-common/entity"
+	"github.com/go-yaaf/yaaf-common/entity"
 	"github.com/go-yaaf/yaaf-common/utils"
 )
 
 // region queryBuilder internal structure ------------------------------------------------------------------------------
 
 type inMemoryDatastoreQuery struct {
-	db         *InMemoryDatastore       // A reference to the underlying IDatastore
-	factory    EntityFactory            // The entity factory method
-	allFilters [][]QueryFilter          // List of lists of AND filters
-	anyFilters [][]QueryFilter          // List of lists of OR filters
-	ascOrders  []any                    // List of fields for ASC order
-	descOrders []any                    // List of fields for DESC order
-	callbacks  []func(in Entity) Entity // List of entity transformation callback functions
-	page       int                      // Page number (for pagination)
-	limit      int                      // Page size: how many results in a page (for pagination)
-	rangeField string                   // Field name for range filter (must be timestamp field)
-	rangeFrom  Timestamp                // Start timestamp for range filter
-	rangeTo    Timestamp                // End timestamp for range filter
+	db         *InMemoryDatastore                     // A reference to the underlying IDatastore
+	factory    entity.EntityFactory                   // The entity factory method
+	allFilters [][]QueryFilter                        // List of lists of AND filters
+	anyFilters [][]QueryFilter                        // List of lists of OR filters
+	ascOrders  []any                                  // List of fields for ASC order
+	descOrders []any                                  // List of fields for DESC order
+	callbacks  []func(in entity.Entity) entity.Entity // List of entity transformation callback functions
+	page       int                                    // Page number (for pagination)
+	limit      int                                    // Page size: how many results in a page (for pagination)
+	rangeField string                                 // Field name for range filter (must be timestamp field)
+	rangeFrom  entity.Timestamp                       // Start timestamp for range filter
+	rangeTo    entity.Timestamp                       // End timestamp for range filter
 }
 
 // endregion
@@ -32,7 +33,7 @@ type inMemoryDatastoreQuery struct {
 // region QueryBuilder Construction Methods ----------------------------------------------------------------------------
 
 // Apply adds a callback to apply on each result entity in the query
-func (s *inMemoryDatastoreQuery) Apply(cb func(in Entity) Entity) IQuery {
+func (s *inMemoryDatastoreQuery) Apply(cb func(in entity.Entity) entity.Entity) IQuery {
 	if cb != nil {
 		s.callbacks = append(s.callbacks, cb)
 	}
@@ -48,7 +49,7 @@ func (s *inMemoryDatastoreQuery) Filter(filter QueryFilter) IQuery {
 }
 
 // Range add time frame filter on specific time field
-func (s *inMemoryDatastoreQuery) Range(field string, from Timestamp, to Timestamp) IQuery {
+func (s *inMemoryDatastoreQuery) Range(field string, from entity.Timestamp, to entity.Timestamp) IQuery {
 	s.rangeField = field
 	s.rangeFrom = from
 	s.rangeTo = to
@@ -57,8 +58,7 @@ func (s *inMemoryDatastoreQuery) Range(field string, from Timestamp, to Timestam
 
 // MatchAll Add list of filters, all of them should be satisfied (AND)
 func (s *inMemoryDatastoreQuery) MatchAll(filters ...QueryFilter) IQuery {
-
-	list := make([]QueryFilter, 0)
+	list := make([]QueryFilter, 0, len(filters))
 	for _, filter := range filters {
 		if filter.IsActive() {
 			list = append(list, filter)
@@ -70,17 +70,17 @@ func (s *inMemoryDatastoreQuery) MatchAll(filters ...QueryFilter) IQuery {
 
 // MatchAny Add list of filters, any of them should be satisfied (OR)
 func (s *inMemoryDatastoreQuery) MatchAny(filters ...QueryFilter) IQuery {
-	list := make([]QueryFilter, 0)
+	list := make([]QueryFilter, 0, len(filters))
 	for _, filter := range filters {
 		if filter.IsActive() {
 			list = append(list, filter)
 		}
 	}
-	s.anyFilters = append(s.allFilters, list)
+	s.anyFilters = append(s.anyFilters, list)
 	return s
 }
 
-// Sort Add sort order by field,  expects sort parameter in the following form: field_name (Ascending) or field_name- (Descending)
+// Sort Add sort order by field, expects sort parameter in the following form: field_name (Ascending) or field_name- (Descending)
 func (s *inMemoryDatastoreQuery) Sort(sort string) IQuery {
 	if sort == "" {
 		return s
@@ -88,9 +88,9 @@ func (s *inMemoryDatastoreQuery) Sort(sort string) IQuery {
 
 	// as a default, order will be ASC
 	if strings.HasSuffix(sort, "-") {
-		s.descOrders = append(s.descOrders, sort[0:len(sort)-1])
+		s.descOrders = append(s.descOrders, sort[:len(sort)-1])
 	} else if strings.HasSuffix(sort, "+") {
-		s.ascOrders = append(s.ascOrders, sort[0:len(sort)-1])
+		s.ascOrders = append(s.ascOrders, sort[:len(sort)-1])
 	} else {
 		s.ascOrders = append(s.ascOrders, sort)
 	}
@@ -114,51 +114,48 @@ func (s *inMemoryDatastoreQuery) Page(page int) IQuery {
 // region QueryBuilder Execution Methods -------------------------------------------------------------------------------
 
 // List Execute a query to get list of entities by IDs (the criteria is ignored)
-func (s *inMemoryDatastoreQuery) List(entityIDs []string, keys ...string) (out []Entity, err error) {
-
-	result, err := s.db.List(s.factory, entityIDs, keys...)
+func (s *inMemoryDatastoreQuery) List(ctx context.Context, entityIDs []string, keys ...string) (out []entity.Entity, err error) {
+	result, err := s.db.List(ctx, s.factory, entityIDs, keys...)
 	if err != nil {
 		return nil, err
 	}
 
-	// Apply filters
-	for _, entity := range result {
-		transformed := s.processCallbacks(entity)
-		if transformed != nil {
+	out = make([]entity.Entity, 0, len(result))
+	for _, ent := range result {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		if transformed := s.processCallbacks(ent); transformed != nil {
 			out = append(out, transformed)
 		}
 	}
-	return
+	return out, nil
 }
 
 // Find Execute query based on the criteria, order and pagination
 // On each record, after the marshaling the result shall be transformed via the query callback chain
-func (s *inMemoryDatastoreQuery) Find(keys ...string) (out []Entity, total int64, err error) {
-
+func (s *inMemoryDatastoreQuery) Find(ctx context.Context, keys ...string) (out []entity.Entity, total int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
 	ent := s.factory()
 	index := indexName(ent.TABLE(), keys...)
 
-	tbl, ok := s.db.Db[index]
+	tbl, ok := s.db.getTable(index)
 	if !ok {
 		return nil, 0, errors.New(INDEX_NOT_EXISTS)
 	}
 
-	// If range is defined, add it to the filters
-	if len(s.rangeField) > 0 {
-		rangeFilter := []QueryFilter{F(s.rangeField).Between(s.rangeFrom, s.rangeTo)}
-		s.allFilters = append(s.allFilters, rangeFilter)
-	}
-
 	// Apply filters
-	for _, entity := range tbl.Table() {
-		ent := s.filter(entity)
-		if ent == nil {
+	for _, item := range tbl.Table() {
+		if err := checkContext(ctx); err != nil {
+			return nil, 0, err
+		}
+		if s.filter(item) == nil {
 			continue
 		}
 
-		// apply callbacks
-		transformed := s.processCallbacks(entity)
-		if transformed != nil {
+		if transformed := s.processCallbacks(item); transformed != nil {
 			out = append(out, transformed)
 		}
 	}
@@ -167,38 +164,38 @@ func (s *inMemoryDatastoreQuery) Find(keys ...string) (out []Entity, total int64
 }
 
 // Select is similar to find but with ability to retrieve specific fields
-func (s *inMemoryDatastoreQuery) Select(fields ...string) ([]Json, error) {
+func (s *inMemoryDatastoreQuery) Select(ctx context.Context, fields ...string) ([]entity.Json, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	return nil, errors.New(NOT_IMPLEMENTED)
 }
 
 // Count executes a query based on the criteria, order and pagination
 // Returns only the count of matching rows
-func (s *inMemoryDatastoreQuery) Count(keys ...string) (total int64, err error) {
+func (s *inMemoryDatastoreQuery) Count(ctx context.Context, keys ...string) (total int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	ent := s.factory()
 	table := tableName(ent.TABLE(), keys...)
 
-	tbl, ok := s.db.Db[table]
+	tbl, ok := s.db.getTable(table)
 	if !ok {
 		return 0, errors.New(TABLE_NOT_EXISTS)
 	}
 
-	// If range is defined, add it to the filters
-	if len(s.rangeField) > 0 {
-		rangeFilter := []QueryFilter{F(s.rangeField).Between(s.rangeFrom, s.rangeTo)}
-		s.allFilters = append(s.allFilters, rangeFilter)
-	}
-
 	// Apply filters
-	for _, entity := range tbl.Table() {
-		ent := s.filter(entity)
-		if ent == nil {
+	for _, item := range tbl.Table() {
+		if err := checkContext(ctx); err != nil {
+			return 0, err
+		}
+		if s.filter(item) == nil {
 			continue
 		}
 
-		// apply callbacks
-		transformed := s.processCallbacks(entity)
-		if transformed != nil {
-			total += 1
+		if transformed := s.processCallbacks(item); transformed != nil {
+			total++
 		}
 	}
 
@@ -206,118 +203,115 @@ func (s *inMemoryDatastoreQuery) Count(keys ...string) (total int64, err error) 
 }
 
 // Aggregation Execute the query based on the criteria, order and pagination and return the provided aggregation function on the field
-// supported functions: count : agv, sum, min, max
-func (s *inMemoryDatastoreQuery) Aggregation(field string, function AggFunc, keys ...string) (value float64, err error) {
+func (s *inMemoryDatastoreQuery) Aggregation(ctx context.Context, field string, function AggFunc, keys ...string) (value float64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	return 0, fmt.Errorf("not yet implemented")
 }
 
 // GroupCount Execute the query based on the criteria, grouped by field and return count per group
-func (s *inMemoryDatastoreQuery) GroupCount(field string, keys ...string) (out map[any]int64, total int64, err error) {
+func (s *inMemoryDatastoreQuery) GroupCount(ctx context.Context, field string, keys ...string) (out map[any]int64, total int64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
 	return nil, 0, fmt.Errorf("not yet implemented")
 }
 
 // GroupAggregation Execute the query based on the criteria, order and pagination and return the aggregated value per group
-// the data point is a calculation of the provided function on the selected field, each data point includes the number of documents and the calculated value
-// the total is the sum of all calculated values in all the buckets
-// supported functions: count : avg, sum, min, max
-func (s *inMemoryDatastoreQuery) GroupAggregation(field string, function AggFunc, keys ...string) (out map[any]Tuple[int64, float64], total float64, err error) {
+func (s *inMemoryDatastoreQuery) GroupAggregation(ctx context.Context, field string, function AggFunc, keys ...string) (out map[any]entity.Tuple[int64, float64], total float64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
 	return nil, 0, fmt.Errorf("not yet implemented")
 }
 
 // Histogram returns a time series data points based on the time field, supported intervals: Minute, Hour, Day, week, month
-// the data point is a calculation of the provided function on the selected field, each data point includes the number of documents and the calculated value
-// the total is the sum of all calculated values in all the buckets
-// supported functions: count : avg, sum, min, max
-func (s *inMemoryDatastoreQuery) Histogram(field string, function AggFunc, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]Tuple[int64, float64], total float64, err error) {
+func (s *inMemoryDatastoreQuery) Histogram(ctx context.Context, field string, function AggFunc, timeField string, interval time.Duration, keys ...string) (out map[entity.Timestamp]entity.Tuple[int64, float64], total float64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
 	return nil, 0, fmt.Errorf("not yet implemented")
 }
 
 // Histogram2D returns a two-dimensional time series data points based on the time field, supported intervals: Minute, Hour, Day, week, month
-// the data point is a calculation of the provided function on the selected field
-// supported functions: count : avg, sum, min, max
-func (s *inMemoryDatastoreQuery) Histogram2D(field string, function AggFunc, dim, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]map[any]Tuple[int64, float64], total float64, err error) {
+func (s *inMemoryDatastoreQuery) Histogram2D(ctx context.Context, field string, function AggFunc, dim, timeField string, interval time.Duration, keys ...string) (out map[entity.Timestamp]map[any]entity.Tuple[int64, float64], total float64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
 	return nil, 0, fmt.Errorf("not yet implemented")
 }
 
 // FindSingle Execute query based on the where criteria to get a single (the first) result
-// After the marshaling the result shall be transformed via the query callback chain
-func (s *inMemoryDatastoreQuery) FindSingle(keys ...string) (entity Entity, err error) {
-	if list, _, fe := s.Find(keys...); fe != nil {
+func (s *inMemoryDatastoreQuery) FindSingle(ctx context.Context, keys ...string) (ent entity.Entity, err error) {
+	list, _, fe := s.Find(ctx, keys...)
+	if fe != nil {
 		return nil, fe
-	} else {
-		if len(list) == 0 {
-			return nil, fmt.Errorf("not found")
-		} else {
-			return list[0], nil
-		}
 	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("not found")
+	}
+	return list[0], nil
 }
 
 // GetMap Execute query based on the criteria, order and pagination and return the results as a map of id->Entity
-func (s *inMemoryDatastoreQuery) GetMap(keys ...string) (out map[string]Entity, err error) {
-	out = make(map[string]Entity)
-	if list, _, fe := s.Find(keys...); fe != nil {
+func (s *inMemoryDatastoreQuery) GetMap(ctx context.Context, keys ...string) (out map[string]entity.Entity, err error) {
+	list, _, fe := s.Find(ctx, keys...)
+	if fe != nil {
 		return nil, fe
-	} else {
-		for _, ent := range list {
-			out[ent.ID()] = ent
-		}
 	}
-	return
+	out = make(map[string]entity.Entity, len(list))
+	for _, ent := range list {
+		out[ent.ID()] = ent
+	}
+	return out, nil
 }
 
 // GetIDs Execute query based on the where criteria, order and pagination and return the results as a list of Ids
-func (s *inMemoryDatastoreQuery) GetIDs(keys ...string) (out []string, err error) {
-	out = make([]string, 0)
-
-	if list, _, fe := s.Find(keys...); fe != nil {
+func (s *inMemoryDatastoreQuery) GetIDs(ctx context.Context, keys ...string) (out []string, err error) {
+	list, _, fe := s.Find(ctx, keys...)
+	if fe != nil {
 		return nil, fe
-	} else {
-		for _, ent := range list {
-			out = append(out, ent.ID())
-		}
 	}
-	return
+	out = make([]string, 0, len(list))
+	for _, ent := range list {
+		out = append(out, ent.ID())
+	}
+	return out, nil
 }
 
 // Delete Execute delete command based on the where criteria
-func (s *inMemoryDatastoreQuery) Delete(keys ...string) (total int64, err error) {
-	deleteIds := make([]string, 0)
-
-	if list, _, fe := s.Find(keys...); fe != nil {
+func (s *inMemoryDatastoreQuery) Delete(ctx context.Context, keys ...string) (total int64, err error) {
+	list, _, fe := s.Find(ctx, keys...)
+	if fe != nil {
 		return 0, fe
-	} else {
-		for _, ent := range list {
-			deleteIds = append(deleteIds, ent.ID())
-		}
 	}
-
-	if affected, fe := s.db.BulkDelete(s.factory, deleteIds, keys...); fe != nil {
-		return 0, fe
-	} else {
-		return affected, nil
+	deleteIds := make([]string, 0, len(list))
+	for _, ent := range list {
+		deleteIds = append(deleteIds, ent.ID())
 	}
+	return s.db.BulkDelete(ctx, s.factory, deleteIds, keys...)
 }
 
 // SetField Update single field of all the documents meeting the criteria in a single transaction
-func (s *inMemoryDatastoreQuery) SetField(field string, value any, keys ...string) (total int64, err error) {
-	fields := make(map[string]any)
-	fields[field] = value
-	return s.SetFields(fields, keys...)
+func (s *inMemoryDatastoreQuery) SetField(ctx context.Context, field string, value any, keys ...string) (total int64, err error) {
+	fields := map[string]any{field: value}
+	return s.SetFields(ctx, fields, keys...)
 }
 
 // SetFields Update multiple fields of all the documents meeting the criteria in a single transaction
-func (s *inMemoryDatastoreQuery) SetFields(fields map[string]any, keys ...string) (total int64, err error) {
-
-	changeList := make([]Entity, 0)
-
-	list, _, fe := s.Find(keys...)
+func (s *inMemoryDatastoreQuery) SetFields(ctx context.Context, fields map[string]any, keys ...string) (total int64, err error) {
+	list, _, fe := s.Find(ctx, keys...)
 	if fe != nil {
 		return 0, fe
 	}
 
-	for _, entity := range list {
-		raw, er := utils.JsonUtils().ToJson(entity)
+	changeList := make([]entity.Entity, 0, len(list))
+	for _, ent := range list {
+		if err := checkContext(ctx); err != nil {
+			return 0, err
+		}
+		raw, er := utils.JsonUtils().ToJson(ent)
 		if er != nil {
 			continue
 		}
@@ -331,23 +325,25 @@ func (s *inMemoryDatastoreQuery) SetFields(fields map[string]any, keys ...string
 		}
 	}
 
-	if result, err := s.db.BulkUpdate(changeList); err != nil {
-		return 0, err
-	} else {
-		return result, nil
-	}
+	return s.db.BulkUpdate(ctx, changeList)
 }
 
 // endregion
 
 // region QueryBuilder Internal Methods --------------------------------------------------------------------------------
 // Filter entity based on conditions
-func (s *inMemoryDatastoreQuery) filter(in Entity) (out Entity) {
-
+func (s *inMemoryDatastoreQuery) filter(in entity.Entity) (out entity.Entity) {
 	// convert entity to Json
 	raw, fe := utils.JsonUtils().ToJson(in)
 	if fe != nil {
 		return in
+	}
+
+	// Evaluate range filter locally without mutating s.allFilters
+	if len(s.rangeField) > 0 {
+		if !testField(raw, F(s.rangeField).Between(s.rangeFrom, s.rangeTo)) {
+			return nil
+		}
 	}
 
 	// Apply All (AND) filters
@@ -359,18 +355,19 @@ func (s *inMemoryDatastoreQuery) filter(in Entity) (out Entity) {
 		}
 	}
 
-	or := func(list []QueryFilter) bool {
-		for _, fq := range list {
-			if testField(raw, fq) {
-				return true
-			}
-		}
-		return false
-	}
-
 	// Apply Any (OR) filters
 	for _, orList := range s.anyFilters {
-		if !or(orList) {
+		if len(orList) == 0 {
+			continue
+		}
+		matched := false
+		for _, fq := range orList {
+			if testField(raw, fq) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return nil
 		}
 	}
@@ -378,10 +375,9 @@ func (s *inMemoryDatastoreQuery) filter(in Entity) (out Entity) {
 }
 
 // Transform the entity through the chain of callbacks
-func (s *inMemoryDatastoreQuery) processCallbacks(in Entity) (out Entity) {
+func (s *inMemoryDatastoreQuery) processCallbacks(in entity.Entity) (out entity.Entity) {
 	if len(s.callbacks) == 0 {
-		out = in
-		return
+		return in
 	}
 
 	tmp := in
@@ -389,11 +385,10 @@ func (s *inMemoryDatastoreQuery) processCallbacks(in Entity) (out Entity) {
 		out = cb(tmp)
 		if out == nil {
 			return nil
-		} else {
-			tmp = out
 		}
+		tmp = out
 	}
-	return
+	return out
 }
 
 // endregion
@@ -403,7 +398,7 @@ func (s *inMemoryDatastoreQuery) processCallbacks(in Entity) (out Entity) {
 // ToString Get the string representation of the query
 func (s *inMemoryDatastoreQuery) ToString() string {
 	// Create Json representing the internal builder
-	if bytes, err := Marshal(s); err != nil {
+	if bytes, err := entity.Marshal(s); err != nil {
 		return err.Error()
 	} else {
 		return string(bytes)

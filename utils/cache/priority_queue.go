@@ -32,6 +32,9 @@ type priorityQueue[K comparable, T any] struct {
 // update modifies the priority and position of an item in the queue.
 // This is called when an item's expiration time is updated.
 func (pq *priorityQueue[K, T]) update(item *cachedItem[K, T]) {
+	if item.queueIndex < 0 || item.queueIndex >= len(pq.items) {
+		return
+	}
 	heap.Fix(pq, item.queueIndex)
 }
 

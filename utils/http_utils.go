@@ -2,13 +2,15 @@
 package utils
 
 import (
-	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/go-yaaf/yaaf-common/entity"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/go-yaaf/yaaf-common/entity"
 )
 
 // HttpUtilsStruct provides a fluent interface for building and sending HTTP requests.
@@ -23,10 +25,12 @@ type HttpUtilsStruct struct {
 
 // HttpUtils is a factory function that creates a new instance of HttpUtilsStruct.
 // This is the entry point for using the HTTP utility.
+// TimeoutSec defaults to 30 seconds; pass WithTimeout(0) to disable the timeout.
 func HttpUtils() *HttpUtilsStruct {
 	return &HttpUtilsStruct{
-		method:  "GET",
-		headers: make(map[string]string),
+		method:     "GET",
+		headers:    make(map[string]string),
+		TimeoutSec: 30,
 	}
 }
 
@@ -57,6 +61,9 @@ func (u *HttpUtilsStruct) New(method, url string) *HttpUtilsStruct {
 //
 //	The HttpUtilsStruct instance for chaining.
 func (u *HttpUtilsStruct) WithHeader(key, value string) *HttpUtilsStruct {
+	if u.headers == nil {
+		u.headers = make(map[string]string)
+	}
 	u.headers[key] = value
 	return u
 }
@@ -71,6 +78,9 @@ func (u *HttpUtilsStruct) WithHeader(key, value string) *HttpUtilsStruct {
 //
 //	The HttpUtilsStruct instance for chaining.
 func (u *HttpUtilsStruct) WithHeaders(headers map[string]string) *HttpUtilsStruct {
+	if u.headers == nil {
+		u.headers = make(map[string]string, len(headers))
+	}
 	for k, v := range headers {
 		u.headers[k] = v
 	}
@@ -92,7 +102,7 @@ func (u *HttpUtilsStruct) WithBody(body string) *HttpUtilsStruct {
 }
 
 // WithTimeout sets the timeout in seconds for the request.
-// If not set or set to 0, there is no timeout.
+// Defaults to 30 seconds when created via HttpUtils(). Passing 0 disables the timeout.
 //
 // Parameters:
 //
@@ -116,22 +126,35 @@ func (u *HttpUtilsStruct) WithTimeout(timeout int) *HttpUtilsStruct {
 //	A pointer to the http.Response and an error if one occurred.
 //	An error is also returned for non-successful status codes (i.e., not 2xx or 3xx).
 func (u *HttpUtilsStruct) Send() (*http.Response, error) {
+	return u.SendContext(context.Background())
+}
+
+// SendContext constructs and sends the HTTP request using the provided context.
+// If ctx is nil, context.Background() is used.
+//
+// IMPORTANT: The caller is responsible for closing the response body, e.g., `defer res.Body.Close()`.
+func (u *HttpUtilsStruct) SendContext(ctx context.Context) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	parsedUrl, err := url.Parse(u.url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse URL: %w", err)
 	}
 
-	// Add Basic Authentication header if user info is present in the URL.
+	// Extract Basic Authentication header if user info is present in the URL without mutating u.headers.
+	var authHeader *entity.Tuple[string, string]
 	if parsedUrl.User != nil {
 		userPassword := parsedUrl.User.String()
 		// Clear user info from the URL to avoid it being sent in the request line.
 		parsedUrl.User = nil
-		authHeader := authenticationHeader(userPassword)
-		u.headers[authHeader.Key] = authHeader.Value
+		h := authenticationHeader(userPassword)
+		authHeader = &h
 	}
 
 	// Create the request.
-	req, err := http.NewRequest(u.method, parsedUrl.String(), bytes.NewBufferString(u.body))
+	req, err := http.NewRequestWithContext(ctx, u.method, parsedUrl.String(), strings.NewReader(u.body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -139,6 +162,9 @@ func (u *HttpUtilsStruct) Send() (*http.Response, error) {
 	// Set headers.
 	for k, v := range u.headers {
 		req.Header.Set(k, v)
+	}
+	if authHeader != nil {
+		req.Header.Set(authHeader.Key, authHeader.Value)
 	}
 
 	// Create an HTTP client with the specified timeout.

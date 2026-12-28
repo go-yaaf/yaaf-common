@@ -24,9 +24,9 @@
 ## 1. Project overview
 
 - **Repository**: github.com/go-yaaf/yaaf-common
-- **Language**: Go 1.24.0+
+- **Language**: Go 1.26+
 - **License**: Apache 2.0
-- **Dependencies**: github.com/google/uuid v1.6.0, github.com/wneessen/go-mail v0.7.2, golang.org/x/text (indirect)
+- **Dependencies**: github.com/google/uuid v1.6.0, github.com/wneessen/go-mail v0.8.2, golang.org/x/crypto (indirect), golang.org/x/text (indirect)
 
 YAAF-Common is the foundational library for the YAAF ecosystem. It provides:
 - Standard interfaces for infrastructure (DB, datastore, cache, message bus).
@@ -177,39 +177,39 @@ The `keys ...string` variadic on database/cache methods supplies the sharding ke
 ```go
 type IDatabase interface {
     io.Closer
-    Ping(retries uint, intervalInSeconds uint) error
+    Ping(ctx context.Context, retries uint, intervalInSeconds uint) error
     CloneDatabase() (IDatabase, error)
 
     // Single-entity CRUD
-    Get(factory EntityFactory, entityID string, keys ...string) (result Entity, err error)
-    List(factory EntityFactory, entityIDs []string, keys ...string) (list []Entity, err error)
-    Exists(factory EntityFactory, entityID string, keys ...string) (result bool, err error)
-    Insert(entity Entity) (added Entity, err error)
-    Update(entity Entity) (updated Entity, err error)
-    Upsert(entity Entity) (updated Entity, err error)
-    Delete(factory EntityFactory, entityID string, keys ...string) (err error)
+    Get(ctx context.Context, factory EntityFactory, entityID string, keys ...string) (result Entity, err error)
+    List(ctx context.Context, factory EntityFactory, entityIDs []string, keys ...string) (list []Entity, err error)
+    Exists(ctx context.Context, factory EntityFactory, entityID string, keys ...string) (result bool, err error)
+    Insert(ctx context.Context, entity Entity) (added Entity, err error)
+    Update(ctx context.Context, entity Entity) (updated Entity, err error)
+    Upsert(ctx context.Context, entity Entity) (updated Entity, err error)
+    Delete(ctx context.Context, factory EntityFactory, entityID string, keys ...string) (err error)
 
     // Bulk
-    BulkInsert(entities []Entity) (affected int64, err error)
-    BulkUpdate(entities []Entity) (affected int64, err error)
-    BulkUpsert(entities []Entity) (affected int64, err error)
-    BulkDelete(factory EntityFactory, entityIDs []string, keys ...string) (affected int64, err error)
+    BulkInsert(ctx context.Context, entities []Entity) (affected int64, err error)
+    BulkUpdate(ctx context.Context, entities []Entity) (affected int64, err error)
+    BulkUpsert(ctx context.Context, entities []Entity) (affected int64, err error)
+    BulkDelete(ctx context.Context, factory EntityFactory, entityIDs []string, keys ...string) (affected int64, err error)
 
     // Field-level updates
-    SetField(factory EntityFactory, entityID string, field string, value any, keys ...string) (err error)
-    SetFields(factory EntityFactory, entityID string, fields map[string]any, keys ...string) (err error)
-    BulkSetFields(factory EntityFactory, field string, values map[string]any, keys ...string) (affected int64, err error)
+    SetField(ctx context.Context, factory EntityFactory, entityID string, field string, value any, keys ...string) (err error)
+    SetFields(ctx context.Context, factory EntityFactory, entityID string, fields map[string]any, keys ...string) (err error)
+    BulkSetFields(ctx context.Context, factory EntityFactory, field string, values map[string]any, keys ...string) (affected int64, err error)
 
     // Querying
     Query(factory EntityFactory) IQuery
     AdvancedQuery(factory EntityFactory) IAdvancedQuery
 
     // DDL / raw SQL
-    ExecuteDDL(ddl map[string][]string) (err error)
-    ExecuteSQL(sql string, args ...any) (affected int64, err error)
-    ExecuteQuery(source, sql string, args ...any) ([]Json, error)
-    DropTable(table string) (err error)
-    PurgeTable(table string) (err error)
+    ExecuteDDL(ctx context.Context, ddl map[string][]string) (err error)
+    ExecuteSQL(ctx context.Context, sql string, args ...any) (affected int64, err error)
+    ExecuteQuery(ctx context.Context, source, sql string, args ...any) ([]Json, error)
+    DropTable(ctx context.Context, table string) (err error)
+    PurgeTable(ctx context.Context, table string) (err error)
 }
 ```
 
@@ -250,23 +250,23 @@ type IQuery interface {
     Limit(pageSize int) IQuery
 
     // Terminal / execution
-    List(entityIDs []string, keys ...string) (out []Entity, err error)
-    Find(keys ...string) (out []Entity, total int64, err error)
-    FindSingle(keys ...string) (entity Entity, err error)
-    Select(fields ...string) ([]Json, error)
-    Count(keys ...string) (total int64, err error)
-    GetMap(keys ...string) (out map[string]Entity, err error)
-    GetIDs(keys ...string) (out []string, err error)
-    Delete(keys ...string) (total int64, err error)
-    SetField(field string, value any, keys ...string) (total int64, err error)
-    SetFields(fields map[string]any, keys ...string) (total int64, err error)
+    List(ctx context.Context, entityIDs []string, keys ...string) (out []Entity, err error)
+    Find(ctx context.Context, keys ...string) (out []Entity, total int64, err error)
+    FindSingle(ctx context.Context, keys ...string) (entity Entity, err error)
+    Select(ctx context.Context, fields ...string) ([]Json, error)
+    Count(ctx context.Context, keys ...string) (total int64, err error)
+    GetMap(ctx context.Context, keys ...string) (out map[string]Entity, err error)
+    GetIDs(ctx context.Context, keys ...string) (out []string, err error)
+    Delete(ctx context.Context, keys ...string) (total int64, err error)
+    SetField(ctx context.Context, field string, value any, keys ...string) (total int64, err error)
+    SetFields(ctx context.Context, fields map[string]any, keys ...string) (total int64, err error)
 
     // Aggregations
-    Aggregation(field string, function AggFunc, keys ...string) (value float64, err error)
-    GroupCount(field string, keys ...string) (out map[any]int64, total int64, err error)
-    GroupAggregation(field string, function AggFunc, keys ...string) (out map[any]Tuple[int64, float64], total float64, err error)
-    Histogram(field string, function AggFunc, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]Tuple[int64, float64], total float64, err error)
-    Histogram2D(field string, function AggFunc, dim, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]map[any]Tuple[int64, float64], total float64, err error)
+    Aggregation(ctx context.Context, field string, function AggFunc, keys ...string) (value float64, err error)
+    GroupCount(ctx context.Context, field string, keys ...string) (out map[any]int64, total int64, err error)
+    GroupAggregation(ctx context.Context, field string, function AggFunc, keys ...string) (out map[any]Tuple[int64, float64], total float64, err error)
+    Histogram(ctx context.Context, field string, function AggFunc, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]Tuple[int64, float64], total float64, err error)
+    Histogram2D(ctx context.Context, field string, function AggFunc, dim, timeField string, interval time.Duration, keys ...string) (out map[Timestamp]map[any]Tuple[int64, float64], total float64, err error)
 
     ToString() string
 }
@@ -312,7 +312,7 @@ list, total, err := db.Query(NewUser).
     Sort("name").   // ascending
     Page(0).        // first page
     Limit(20).
-    Find()          // (out []Entity, total int64, err error)
+    Find(ctx)       // (out []Entity, total int64, err error)
 
 for _, e := range list {
     u := e.(*User)
@@ -329,52 +329,52 @@ for _, e := range list {
 ```go
 type IDataCache interface {
     io.Closer
-    Ping(retries uint, intervalInSeconds uint) error
+    Ping(ctx context.Context, retries uint, intervalInSeconds uint) error
     CloneDataCache() (IDataCache, error)
 
     // Keys (entity + raw variants)
-    Get(factory EntityFactory, key string) (Entity, error)
-    GetRaw(key string) ([]byte, error)
-    GetKeys(factory EntityFactory, keys ...string) ([]Entity, error)
-    GetRawKeys(keys ...string) ([]Tuple[string, []byte], error)
-    Set(key string, entity Entity, expiration ...time.Duration) error
-    SetRaw(key string, bytes []byte, expiration ...time.Duration) error
-    SetNX(key string, entity Entity, expiration ...time.Duration) (bool, error)   // set if absent
-    SetRawNX(key string, bytes []byte, expiration ...time.Duration) (bool, error)
-    Add(key string, entity Entity, expiration time.Duration) (bool, error)         // alias of SetNX
-    AddRaw(key string, bytes []byte, expiration time.Duration) (bool, error)
-    Del(keys ...string) error
-    Rename(key string, newKey string) error
-    Exists(key string) (bool, error)
-    Scan(from uint64, match string, count int64) (keys []string, cursor uint64, err error)
+    Get(ctx context.Context, factory EntityFactory, key string) (Entity, error)
+    GetRaw(ctx context.Context, key string) ([]byte, error)
+    GetKeys(ctx context.Context, factory EntityFactory, keys ...string) ([]Entity, error)
+    GetRawKeys(ctx context.Context, keys ...string) ([]Tuple[string, []byte], error)
+    Set(ctx context.Context, key string, entity Entity, expiration ...time.Duration) error
+    SetRaw(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) error
+    SetNX(ctx context.Context, key string, entity Entity, expiration ...time.Duration) (bool, error)   // set if absent
+    SetRawNX(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) (bool, error)
+    Add(ctx context.Context, key string, entity Entity, expiration time.Duration) (bool, error)         // alias of SetNX
+    AddRaw(ctx context.Context, key string, bytes []byte, expiration time.Duration) (bool, error)
+    Del(ctx context.Context, keys ...string) error
+    Rename(ctx context.Context, key string, newKey string) error
+    Exists(ctx context.Context, key string) (bool, error)
+    Scan(ctx context.Context, from uint64, match string, count int64) (keys []string, cursor uint64, err error)
 
     // Hashes
-    HGet(factory EntityFactory, key, field string) (Entity, error)
-    HGetRaw(key, field string) ([]byte, error)
-    HKeys(key string) ([]string, error)
-    HGetAll(factory EntityFactory, key string) (map[string]Entity, error)
-    HGetRawAll(key string) (map[string][]byte, error)
-    HSet(key, field string, entity Entity) error
-    HSetRaw(key, field string, bytes []byte) error
-    HSetNX(key, field string, entity Entity) (bool, error)
-    HSetRawNX(key, field string, bytes []byte) (bool, error)
-    HDel(key string, fields ...string) error
-    HAdd(key, field string, entity Entity) (bool, error)
-    HAddRaw(key, field string, bytes []byte) (bool, error)
-    HExists(key, field string) (bool, error)
+    HGet(ctx context.Context, factory EntityFactory, key, field string) (Entity, error)
+    HGetRaw(ctx context.Context, key, field string) ([]byte, error)
+    HKeys(ctx context.Context, key string) ([]string, error)
+    HGetAll(ctx context.Context, factory EntityFactory, key string) (map[string]Entity, error)
+    HGetRawAll(ctx context.Context, key string) (map[string][]byte, error)
+    HSet(ctx context.Context, key, field string, entity Entity) error
+    HSetRaw(ctx context.Context, key, field string, bytes []byte) error
+    HSetNX(ctx context.Context, key, field string, entity Entity) (bool, error)
+    HSetRawNX(ctx context.Context, key, field string, bytes []byte) (bool, error)
+    HDel(ctx context.Context, key string, fields ...string) error
+    HAdd(ctx context.Context, key, field string, entity Entity) (bool, error)
+    HAddRaw(ctx context.Context, key, field string, bytes []byte) (bool, error)
+    HExists(ctx context.Context, key, field string) (bool, error)
 
     // Lists
-    RPush(key string, value ...Entity) error
-    LPush(key string, value ...Entity) error
-    RPop(factory EntityFactory, key string) (Entity, error)
-    LPop(factory EntityFactory, key string) (Entity, error)
-    BRPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error)
-    BLPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error)
-    LRange(factory EntityFactory, key string, start, stop int64) ([]Entity, error)
-    LLen(key string) int64
+    RPush(ctx context.Context, key string, value ...Entity) error
+    LPush(ctx context.Context, key string, value ...Entity) error
+    RPop(ctx context.Context, factory EntityFactory, key string) (Entity, error)
+    LPop(ctx context.Context, factory EntityFactory, key string) (Entity, error)
+    BRPop(ctx context.Context, factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error)
+    BLPop(ctx context.Context, factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error)
+    LRange(ctx context.Context, factory EntityFactory, key string, start, stop int64) ([]Entity, error)
+    LLen(ctx context.Context, key string) int64
 
     // Distributed lock
-    ObtainLocker(key string, ttl time.Duration) (ILocker, error)
+    ObtainLocker(ctx context.Context, key string, ttl time.Duration) (ILocker, error)
 }
 
 type ILocker interface {
@@ -390,22 +390,22 @@ Usage:
 ```go
 cache, _ := database.NewInMemoryDataCache()
 
-_ = cache.Set("user:"+u.ID(), u, 5*time.Minute)
-e, err := cache.Get(NewUser, "user:"+u.ID())
+_ = cache.Set(ctx, "user:"+u.ID(), u, 5*time.Minute)
+e, err := cache.Get(ctx, NewUser, "user:"+u.ID())
 if err == nil {
     u := e.(*User)
     _ = u
 }
 
 // distributed lock
-lk, err := cache.ObtainLocker("job:nightly", 30*time.Second)
+lk, err := cache.ObtainLocker(ctx, "job:nightly", 30*time.Second)
 if err == nil {
     defer lk.Release(ctx)
     // critical section
 }
 ```
 
-> The in-process generic caches in `utils/cache` / `utils/cache2` are a **different** thing (with `GetOrDefault`/`Val`). They are not `IDataCache` and are not backed by Redis.
+> The in-process generic cache in `utils/cache` is a **different** thing (with `GetOrDefault`/`Val`). It is not `IDataCache` and is not backed by Redis.
 
 ---
 
@@ -416,26 +416,26 @@ if err == nil {
 ```go
 type IMessageBus interface {
     io.Closer
-    Ping(retries uint, intervalInSeconds uint) error
+    Ping(ctx context.Context, retries uint, intervalInSeconds uint) error
     CloneMessageBus() (IMessageBus, error)
 
     // Pub/Sub
-    Publish(messages ...IMessage) error
-    Subscribe(subscription string, mf MessageFactory, callback SubscriptionCallback, topics ...string) (string, error)
-    Unsubscribe(subscriptionId string) bool
+    Publish(ctx context.Context, messages ...IMessage) error
+    Subscribe(ctx context.Context, subscription string, mf MessageFactory, callback SubscriptionCallback, topics ...string) (string, error)
+    Unsubscribe(ctx context.Context, subscriptionId string) bool
 
     // Queue
-    Push(messages ...IMessage) error
-    Pop(mf MessageFactory, timeout time.Duration, queue ...string) (IMessage, error)
+    Push(ctx context.Context, messages ...IMessage) error
+    Pop(ctx context.Context, mf MessageFactory, timeout time.Duration, queue ...string) (IMessage, error)
 
     // Producer / consumer
-    CreateProducer(topic string) (IMessageProducer, error)
-    CreateConsumer(subscription string, mf MessageFactory, topics ...string) (IMessageConsumer, error)
+    CreateProducer(ctx context.Context, topic string) (IMessageProducer, error)
+    CreateConsumer(ctx context.Context, subscription string, mf MessageFactory, topics ...string) (IMessageConsumer, error)
 }
 ```
 
-`IMessageProducer`: `Close() error`, `Publish(messages ...IMessage) error`.
-`IMessageConsumer`: `Close() error`, `Read(timeout time.Duration) (IMessage, error)`.
+`IMessageProducer`: `Close() error`, `Publish(ctx context.Context, messages ...IMessage) error`.
+`IMessageConsumer`: `Close() error`, `Read(ctx context.Context, timeout time.Duration) (IMessage, error)`.
 
 ### IMessage & message types (`messaging/messages.go`)
 
@@ -473,26 +473,26 @@ bus, _ := messaging.NewInMemoryMessageBus()
 // factory tells the bus how to allocate an incoming message for deserialization
 factory := func() messaging.IMessage { return messaging.NewMessage[*User]() }
 
-sub, _ := bus.Subscribe("user-service", factory, func(m messaging.IMessage) bool {
+sub, _ := bus.Subscribe(ctx, "user-service", factory, func(m messaging.IMessage) bool {
     u := m.Payload().(*User)
     _ = u
     return true // ack; return false to nack/redeliver
 }, "user.created")
 
-_ = bus.Publish(messaging.GetMessage[*User]("user.created", newUser))
+_ = bus.Publish(ctx, messaging.GetMessage[*User]("user.created", newUser))
 
-_ = bus.Unsubscribe(sub)
+_ = bus.Unsubscribe(ctx, sub)
 ```
 
 ### Queue example
 
 ```go
-_ = bus.Push(messaging.GetMessage[*Task]("tasks", task))
+_ = bus.Push(ctx, messaging.GetMessage[*Task]("tasks", task))
 factory := func() messaging.IMessage { return messaging.NewMessage[*Task]() }
-msg, err := bus.Pop(factory, 5*time.Second, "tasks")
+msg, err := bus.Pop(ctx, factory, 5*time.Second, "tasks")
 ```
 
-> `Subscribe` is `(subscription, factory, callback, topics...)` — NOT `(topic, handler)`. `Publish`/`Push` are variadic. `NewMessage` is generic and takes no topic/payload — set those via `GetMessage[T](topic, payload)`.
+> `Subscribe` is `(ctx, subscription, factory, callback, topics...)` — NOT `(topic, handler)`. `Publish`/`Push` are variadic. `NewMessage` is generic and takes no topic/payload — set those via `GetMessage[T](topic, payload)`.
 
 ---
 
@@ -548,14 +548,14 @@ All log functions are printf-style: `func(format string, params ...any)`. `Enabl
 
 - **collections/** — thread-safe `SafeMap`/concurrent maps, sets, queues, stacks, ring buffers.
 - **pool/** — worker pool for bounded concurrency.
-- **cache/ & cache2/** — in-process generic caches (include `GetOrDefault`, `Val`). Not `IDataCache`.
+- **cache/** — in-process generic TTL cache (includes `GetOrDefault`, `Val`). Not `IDataCache`.
 - **nanoid/** — compact URL-friendly ID generation (backs `entity.NanoID()`).
 - **binary/** — byte/bit manipulation and encoding helpers.
 - **mail/** — email sending via `wneessen/go-mail`.
-- **Aggregator/** — data aggregation helpers.
+- **aggregator/** — data aggregation helpers.
 - Top-level files: `hash_utils.go`, `http_utils.go`, `json_utils.go`, `string_utils.go`, `time_utils.go`, `docker_utils.go`, `recover.go`, `print_banner.go`.
 
-Sibling top-level packages: `rest/` (REST message helpers), `metrics/` (metrics utilities), `files/` (file + file-store abstractions: local and HTTP-backed).
+Sibling top-level packages: `rest/` (REST message helpers), `files/` (file + file-store abstractions: local and HTTP-backed).
 
 ---
 
@@ -574,12 +574,12 @@ func TestUserService(t *testing.T) {
 
     svc := NewUserService(db, cache, bus)
 
-    added, err := db.Insert(&User{Name: "Test"})
+    added, err := db.Insert(ctx, &User{Name: "Test"})
     if err != nil {
         t.Fatalf("insert: %v", err)
     }
 
-    e, err := db.Get(NewUser, added.ID())
+    e, err := db.Get(ctx, NewUser, added.ID())
     if err != nil {
         t.Fatalf("get: %v", err)
     }
@@ -606,21 +606,21 @@ The `test/` directory holds shared sample entities and integration tests.
 ```go
 db, _ := database.NewInMemoryDatabase()
 
-added, _ := db.Insert(&Product{Name: "Laptop", Price: 999.99})
-e, _ := db.Get(func() entity.Entity { return &Product{} }, added.ID())
+added, _ := db.Insert(ctx, &Product{Name: "Laptop", Price: 999.99})
+e, _ := db.Get(ctx, func() entity.Entity { return &Product{} }, added.ID())
 p := e.(*Product)
 p.Price = 899.99
-_, _ = db.Update(p)
-_ = db.Delete(func() entity.Entity { return &Product{} }, p.ID())
+_, _ = db.Update(ctx, p)
+_ = db.Delete(ctx, func() entity.Entity { return &Product{} }, p.ID())
 ```
 
 ### Partial + bulk updates
 ```go
-_ = db.SetField(NewUser, id, "status", "active")
-_ = db.SetFields(NewUser, id, map[string]any{"status": "active", "age": 31})
+_ = db.SetField(ctx, NewUser, id, "status", "active")
+_ = db.SetFields(ctx, NewUser, id, map[string]any{"status": "active", "age": 31})
 
-_, _ = db.BulkInsert([]entity.Entity{&User{Name: "A"}, &User{Name: "B"}})
-_, _ = db.BulkSetFields(NewUser, "status", map[string]any{
+_, _ = db.BulkInsert(ctx, []entity.Entity{&User{Name: "A"}, &User{Name: "B"}})
+_, _ = db.BulkSetFields(ctx, NewUser, "status", map[string]any{
     "user1": "active", "user2": "inactive",
 })
 ```
@@ -628,26 +628,26 @@ _, _ = db.BulkSetFields(NewUser, "status", map[string]any{
 ### Cache-aside read
 ```go
 key := "user:" + id
-if e, err := cache.Get(NewUser, key); err == nil && e != nil {
+if e, err := cache.Get(ctx, NewUser, key); err == nil && e != nil {
     return e.(*User), nil
 }
-e, err := db.Get(NewUser, id)
+e, err := db.Get(ctx, NewUser, id)
 if err != nil {
     return nil, err
 }
-_ = cache.Set(key, e, 5*time.Minute)
+_ = cache.Set(ctx, key, e, 5*time.Minute)
 return e.(*User), nil
 ```
 
 ### Event-driven flow
 ```go
 factory := func() messaging.IMessage { return messaging.NewMessage[*User]() }
-bus.Subscribe("audit", factory, func(m messaging.IMessage) bool {
+bus.Subscribe(ctx, "audit", factory, func(m messaging.IMessage) bool {
     logger.Info("user created: %s", m.Payload().(*User).ID())
     return true
 }, "user.created")
 
-bus.Publish(messaging.GetMessage[*User]("user.created", newUser))
+bus.Publish(ctx, messaging.GetMessage[*User]("user.created", newUser))
 ```
 
 ### Multi-tenant sharding
@@ -662,7 +662,7 @@ func (r *Reading) TABLE() string { return "readings_{{accountId}}_{{year}}_{{mon
 func (r *Reading) KEY() string   { return r.AccountId }
 
 // pass the shard key explicitly on reads:
-e, _ := db.Get(func() entity.Entity { return &Reading{} }, id, accountId)
+e, _ := db.Get(ctx, func() entity.Entity { return &Reading{} }, id, accountId)
 ```
 
 ### Soft delete with BaseEntityEx
@@ -674,12 +674,12 @@ type Item struct {
 func (i *Item) TABLE() string { return "item" }
 
 item.Flag = -1                      // mark deleted
-_, _ = db.Update(item)
+_, _ = db.Update(ctx, item)
 
 // query only active:
 list, _, _ := db.Query(func() entity.Entity { return &Item{} }).
     Filter(database.F("flag").Gte(0)).
-    Find()
+    Find(ctx)
 ```
 
 ---
@@ -693,13 +693,13 @@ These are the API shapes assistants most often hallucinate for this library. All
 | `database.NewQuery("users")` | `db.Query(NewUser)` |
 | `.WithFilter("age", database.Gte, 30)` | `.Filter(database.F("age").Gte(30))` |
 | `.WithSort("name", true)` | `.Sort("name")` (asc) / `.Sort("name-")` (desc) |
-| `db.Execute(query, factory)` / `db.Find(q, &out)` | `query.Find()` → `(out []Entity, total int64, err error)` |
-| `db.Get(id, &user)` | `e, err := db.Get(NewUser, id)`; `user := e.(*User)` |
+| `db.Execute(query, factory)` / `db.Find(q, &out)` | `query.Find(ctx)` → `(out []Entity, total int64, err error)` |
+| `db.Get(id, &user)` | `e, err := db.Get(ctx, NewUser, id)`; `user := e.(*User)` |
 | `database.NewInMemoryDataCache(5*time.Minute, 10*time.Minute)` | `database.NewInMemoryDataCache()` (no args) |
-| `cache.Set(key, []byte(v))` | `cache.Set(key, entity, exp...)` or `cache.SetRaw(key, bytes, exp...)` |
-| `cache.Delete(key)` / `cache.Keys(pat)` | `cache.Del(key)` / `cache.Scan(from, match, count)` |
+| `cache.Set(key, []byte(v))` | `cache.Set(ctx, key, entity, exp...)` or `cache.SetRaw(ctx, key, bytes, exp...)` |
+| `cache.Delete(key)` / `cache.Keys(pat)` | `cache.Del(ctx, key)` / `cache.Scan(ctx, from, match, count)` |
 | `cache.Increment(key, 1)` | (not on `IDataCache`) — use hash/list ops or a concrete adapter |
-| `bus.Subscribe(topic, handler)` | `bus.Subscribe(sub, factory, callback, topics...)` |
+| `bus.Subscribe(topic, handler)` | `bus.Subscribe(ctx, sub, factory, callback, topics...)` |
 | `messaging.NewMessage(topic, payload)` | `messaging.GetMessage[T](topic, payload)`; factory: `messaging.NewMessage[T]()` |
 | `config.NewConfig("app")` | `config.Get()` |
 | logging via `zap` | Go `log/slog` (`logger.Info(format, args...)`) |
@@ -716,5 +716,5 @@ General rules:
 ## Additional resources
 
 - Repository: https://github.com/go-yaaf/yaaf-common
-- License: Apache 2.0 — Go 1.24.0+
+- License: Apache 2.0 — Go 1.26+
 - Production adapters (PostgreSQL, MongoDB, Redis, Kafka, Google Pub/Sub, BigQuery, ...) are separate `go-yaaf/*` modules implementing these interfaces.

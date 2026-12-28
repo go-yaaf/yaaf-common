@@ -2,6 +2,8 @@
 
 package utils
 
+import "errors"
+
 // RecoverAll performs recover for all panics.
 //
 // Sample usage:
@@ -11,7 +13,9 @@ package utils
 //	})
 func RecoverAll(cb func(v any)) {
 	r := recover()
-	cb(r)
+	if cb != nil {
+		cb(r)
+	}
 }
 
 // RecoverOne calls the callback function: cb with recovered value
@@ -24,11 +28,14 @@ func RecoverAll(cb func(v any)) {
 //	})
 func RecoverOne(e error, cb func(v any)) {
 	r := recover()
+	if r == nil {
+		return
+	}
 
-	errors := []error{e}
-
-	if inErrors(r, errors) {
-		cb(r)
+	if inErrors(r, []error{e}) {
+		if cb != nil {
+			cb(r)
+		}
 		return
 	}
 	panic(r)
@@ -42,20 +49,26 @@ func RecoverOne(e error, cb func(v any)) {
 //			defer recover.Any([]error{ErrorUsernameBlank, ErrorUsernameAlreadyTaken}, func(err any) {
 //	 		fmt.Printf("got error: %s", err)
 //			})
-func RecoverAny(errors []error, cb func(v any)) {
+func RecoverAny(errs []error, cb func(v any)) {
 	r := recover()
+	if r == nil {
+		return
+	}
 
-	if len(errors) == 0 || inErrors(r, errors) {
-		cb(r)
+	if len(errs) == 0 || inErrors(r, errs) {
+		if cb != nil {
+			cb(r)
+		}
 		return
 	}
 	panic(r)
 }
 
 // inErrors checks if the given error is included in the error list.
-func inErrors(e any, errors []error) bool {
-	for _, err := range errors {
-		if e == err {
+func inErrors(e any, errs []error) bool {
+	rErr, isErr := e.(error)
+	for _, err := range errs {
+		if e == err || (isErr && errors.Is(rErr, err)) {
 			return true
 		}
 	}

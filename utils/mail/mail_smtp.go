@@ -2,9 +2,11 @@ package mail
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/wneessen/go-mail"
 )
@@ -110,8 +112,11 @@ func (m *smtpMailMessage) Attach(paths ...string) IMailMessage {
 }
 
 // Send sends the email using the SMTP client.
-func (m *smtpMailMessage) Send() error {
-	return m.client.send(m)
+func (m *smtpMailMessage) Send(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return m.client.send(ctx, m)
 }
 
 // endregion
@@ -174,7 +179,7 @@ func (c *smtpMailClient) CreateTemplateMessage(template TemplateName, variables 
 }
 
 // send constructs and sends the email using the gomail library.
-func (c *smtpMailClient) send(m *smtpMailMessage) error {
+func (c *smtpMailClient) send(ctx context.Context, m *smtpMailMessage) error {
 
 	msg := mail.NewMsg()
 	if err := msg.From(m.from); err != nil {
@@ -206,20 +211,26 @@ func (c *smtpMailClient) send(m *smtpMailMessage) error {
 	}
 
 	// Deliver the mails via SMTP
-	options := make([]mail.Option, 0)
-	options = append(options, mail.WithUsername(c.user))
-	options = append(options, mail.WithPassword(c.password))
+	options := make([]mail.Option, 0, 6)
+	options = append(options,
+		mail.WithUsername(c.user),
+		mail.WithPassword(c.password),
+		mail.WithTimeout(30*time.Second),
+	)
+	if c.port > 0 {
+		options = append(options, mail.WithPort(c.port))
+	}
 
 	if c.useTls {
 		options = append(options, mail.WithSMTPAuth(mail.SMTPAuthAutoDiscover))
 		options = append(options, mail.WithTLSPortPolicy(mail.TLSMandatory))
 	}
 
-	if client, err := mail.NewClient(c.host, options...); err != nil {
+	client, err := mail.NewClient(c.host, options...)
+	if err != nil {
 		return err
-	} else {
-		return client.DialAndSend(msg)
 	}
+	return client.DialAndSendWithContext(ctx, msg)
 
 }
 

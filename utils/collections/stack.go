@@ -77,6 +77,8 @@ func (s *defaultStack[T]) Pop() (T, bool) {
 
 	index := len(s.stack) - 1
 	v := s.stack[index]
+	var zero T
+	s.stack[index] = zero
 	s.stack = s.stack[:index]
 	return v, true
 }
@@ -86,7 +88,7 @@ func (s *defaultStack[T]) PopMany(count int) ([]T, bool) {
 	s.Lock()
 	defer s.Unlock()
 
-	if len(s.stack) == 0 {
+	if count <= 0 || len(s.stack) == 0 {
 		return nil, false
 	}
 
@@ -95,7 +97,9 @@ func (s *defaultStack[T]) PopMany(count int) ([]T, bool) {
 	}
 
 	index := len(s.stack) - count
-	vs := s.stack[index:]
+	vs := make([]T, count)
+	copy(vs, s.stack[index:])
+	clear(s.stack[index:])
 	s.stack = s.stack[:index]
 	return vs, true
 }

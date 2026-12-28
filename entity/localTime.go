@@ -1,12 +1,24 @@
 package entity
 
 import (
-	"bytes"
-	"fmt"
 	"strconv"
 	"strings"
-	"text/template"
 	"time"
+)
+
+var iso8601Replacer = strings.NewReplacer(
+	"YYYY", "2006", "yyyy", "2006",
+	"YY", "06", "yy", "06",
+	"MMMM", "January", "MMM", "Jan", "MM", "01", "M", "1",
+	"dddd", "Monday", "DDDD", "Monday",
+	"ddd", "Mon", "DDD", "Mon",
+	"dd", "02", "DD", "02",
+	"d", "2", "D", "2",
+	"HH", "15", "hh", "15", "H", "3", "h", "3",
+	"mm", "04", "m", "4",
+	"ss", "05", "s", "5",
+	"TZD", "MST", "z", "MST", "Z", "-0700",
+	"a", "PM", "A", "PM",
 )
 
 // region LocalTimes ----------------------------------------------------------------------------------------------------
@@ -24,15 +36,7 @@ func LocalTimestamp(lt ...LocalTime) Timestamp {
 	if len(lt) > 0 {
 		return Timestamp(lt[0])
 	}
-	utc := time.Now().UTC()
-	result := utc.Year() * 10000000000
-	result += int(utc.Month()) * 100000000
-	result += utc.Day() * 1000000
-	result += utc.Hour() * 10000
-	result += utc.Minute() * 100
-	result += utc.Second()
-
-	return Timestamp(result)
+	return Timestamp(FromTime(time.Now()))
 }
 
 // FromTime converts a standard Go time.Time object to LocalTime.
@@ -56,22 +60,12 @@ func FromTimestamp(ts Timestamp) LocalTime {
 
 // LocalNow returns the current UTC time as a LocalTime (YYYYMMDDhhmmss).
 func LocalNow() LocalTime {
-	utc := time.Now().UTC()
-	result := utc.Year() * 10000000000
-	result += int(utc.Month()) * 100000000
-	result += utc.Day() * 1000000
-	result += utc.Hour() * 10000
-	result += utc.Minute() * 100
-	result += utc.Second()
-
-	return LocalTime(result)
+	return FromTime(time.Now())
 }
 
-// Add adds a duration to the LocalTime and returns a new LocalTime.
-// Note: This implementation treats LocalTime as a simple integer for addition, which might not be correct for date arithmetic.
-// It is recommended to convert to time.Time, add duration, and convert back if date logic is needed.
+// Add adds a duration to the LocalTime and returns a new LocalTime using UTC calendar arithmetic.
 func (lt *LocalTime) Add(delta time.Duration) LocalTime {
-	return LocalTime(int64(*lt) + delta.Milliseconds())
+	return FromTime(lt.Time().Add(delta))
 }
 
 // Time converts LocalTime to a standard Go time.Time object in UTC.
@@ -83,7 +77,7 @@ func (lt *LocalTime) Time() (result time.Time) {
 // Split parses the LocalTime integer into its components: year, month, day, hour, minute, second.
 func (lt *LocalTime) Split() (year, month, day, hours, minutes, seconds int) {
 
-	str := fmt.Sprintf("%d", *lt)
+	str := strconv.FormatInt(int64(*lt), 10)
 	if len(str) >= 4 {
 		year, _ = strconv.Atoi(str[:4])
 	}
@@ -115,88 +109,10 @@ func (lt *LocalTime) String(format string) string {
 // ConvertISO8601Format converts a custom date format string (e.g., "YYYY-MM-DD") to Go's reference time format.
 // This helper function allows using more familiar format strings instead of Go's specific reference date (Mon Jan 2 15:04:05 MST 2006).
 func ConvertISO8601Format(format string) string {
-
 	if len(format) == 0 {
 		return "2006-01-02 15:04:05"
 	}
-	data := struct {
-		V1  string
-		V2  string
-		V3  string
-		V4  string
-		V5  string
-		V6  string
-		V7  string
-		V8  string
-		V9  string
-		V10 string
-		V11 string
-		V12 string
-		V13 string
-		V14 string
-		V15 string
-		V16 string
-		V17 string
-		V18 string
-		V19 string
-	}{
-		"2006", "06",
-		"January", "Jan", "01", "1",
-		"Monday", "Mon", "02", "2",
-		"15", "3",
-		"04", "4",
-		"05", "5",
-		"MST", "-0700",
-		"PM",
-	}
-
-	tmpl := format
-
-	tmpl = strings.ReplaceAll(tmpl, "YYYY", "{{.V1}}")
-	tmpl = strings.ReplaceAll(tmpl, "yyyy", "{{.V1}}")
-	tmpl = strings.ReplaceAll(tmpl, "YY", "{{.V2}}")
-	tmpl = strings.ReplaceAll(tmpl, "yy", "{{.V2}}")
-	tmpl = strings.ReplaceAll(tmpl, "MMMM", "{{.V3}}")
-	tmpl = strings.ReplaceAll(tmpl, "MMM", "{{.V4}}")
-	tmpl = strings.ReplaceAll(tmpl, "MM", "{{.V5}}")
-	tmpl = strings.ReplaceAll(tmpl, "M", "{{.V6}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "dddd", "{{.V7}}")
-	tmpl = strings.ReplaceAll(tmpl, "DDDD", "{{.V7}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "ddd", "{{.V8}}")
-	tmpl = strings.ReplaceAll(tmpl, "DDD", "{{.V8}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "dd", "{{.V9}}")
-	tmpl = strings.ReplaceAll(tmpl, "DD", "{{.V9}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "d", "{{.V10}}")
-	tmpl = strings.ReplaceAll(tmpl, "D", "{{.V10}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "HH", "{{.V11}}")
-	tmpl = strings.ReplaceAll(tmpl, "hh", "{{.V11}}")
-	tmpl = strings.ReplaceAll(tmpl, "H", "{{.V12}}")
-	tmpl = strings.ReplaceAll(tmpl, "h", "{{.V12}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "mm", "{{.V13}}")
-	tmpl = strings.ReplaceAll(tmpl, "m", "{{.V14}}")
-	tmpl = strings.ReplaceAll(tmpl, "ss", "{{.V15}}")
-	tmpl = strings.ReplaceAll(tmpl, "s", "{{.V16}}")
-
-	tmpl = strings.ReplaceAll(tmpl, "TZD", "{{.V17}}")
-	tmpl = strings.ReplaceAll(tmpl, "z", "{{.V17}}")
-	tmpl = strings.ReplaceAll(tmpl, "Z", "{{.V18}}")
-	tmpl = strings.ReplaceAll(tmpl, "a", "{{.V19}}")
-	tmpl = strings.ReplaceAll(tmpl, "A", "{{.V19}}")
-
-	tm := template.Must(template.New("format").Parse(tmpl))
-
-	var buff bytes.Buffer
-	if err := tm.Execute(&buff, data); err != nil {
-		return ""
-	} else {
-		return buff.String()
-	}
+	return iso8601Replacer.Replace(format)
 }
 
 // Timestamp converts LocalTime to a Timestamp (Epoch milliseconds).

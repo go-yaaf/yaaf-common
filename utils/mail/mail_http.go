@@ -2,13 +2,19 @@ package mail
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/go-yaaf/yaaf-common/entity"
 )
+
+const maxMailResponseDiscard = 1 << 20
+
+var defaultMailHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // region HTTP Mail Message --------------------------------------------------------------------------------------------
 
@@ -112,13 +118,16 @@ func (m *httpMailMessage) Attach(paths ...string) IMailMessage {
 
 // Send sends the email using the HTTP client.
 // It builds the message payload and sends it as a POST request.
-func (m *httpMailMessage) Send() error {
+func (m *httpMailMessage) Send(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	payload, err := m.buildMessage()
 	if err != nil {
 		return fmt.Errorf("failed to build http message: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, m.client.uri, bytes.NewBuffer(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.client.uri, bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("failed to create http request: %w", err)
 	}
@@ -129,13 +138,13 @@ func (m *httpMailMessage) Send() error {
 		req.Header.Set(k, v)
 	}
 
-	// Create and send request
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	// Send request with shared client
+	resp, err := defaultMailHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send http request: %w", err)
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxMailResponseDiscard))
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("http request failed with status: %s", resp.Status)

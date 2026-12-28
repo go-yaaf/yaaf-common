@@ -1,7 +1,7 @@
 package utils
 
 import (
-	. "github.com/go-yaaf/yaaf-common/entity"
+	"github.com/go-yaaf/yaaf-common/entity"
 )
 
 // region Factory method -----------------------------------------------------------------------------------------------
@@ -11,9 +11,11 @@ import (
 type JsonUtilsStruct struct {
 }
 
-// JsonUtils is a factory method that returns a new instance of JsonUtilsStruct.
+var jsonUtilsSingleton = &JsonUtilsStruct{}
+
+// JsonUtils is a factory method that returns a singleton instance of JsonUtilsStruct.
 func JsonUtils() *JsonUtilsStruct {
-	return &JsonUtilsStruct{}
+	return jsonUtilsSingleton
 }
 
 // endregion
@@ -25,20 +27,20 @@ func JsonUtils() *JsonUtilsStruct {
 //
 // Parameters:
 //
-//	entity: The entity to convert. It should be marshallable to JSON.
+//	ent: The entity to convert. It should be marshallable to JSON.
 //
 // Returns:
 //
 //	A map[string]any representing the entity as raw JSON.
 //	An error if marshalling or unmarshalling fails.
-func (t *JsonUtilsStruct) ToJson(entity any) (raw map[string]any, err error) {
-	bytes, err := Marshal(entity)
+func (t *JsonUtilsStruct) ToJson(ent any) (raw map[string]any, err error) {
+	bytes, err := entity.Marshal(ent)
 	if err != nil {
 		return nil, err
 	}
 
 	raw = make(map[string]any)
-	if err = Unmarshal(bytes, &raw); err != nil {
+	if err = entity.Unmarshal(bytes, &raw); err != nil {
 		return nil, err
 	}
 	return raw, nil
@@ -57,17 +59,17 @@ func (t *JsonUtilsStruct) ToJson(entity any) (raw map[string]any, err error) {
 //
 //	The populated entity.
 //	An error if marshalling or unmarshalling fails.
-func (t *JsonUtilsStruct) FromJson(factory EntityFactory, raw map[string]any) (entity Entity, err error) {
-	bytes, err := Marshal(raw)
+func (t *JsonUtilsStruct) FromJson(factory entity.EntityFactory, raw map[string]any) (ent entity.Entity, err error) {
+	bytes, err := entity.Marshal(raw)
 	if err != nil {
 		return nil, err
 	}
 
-	entity = factory()
-	if err = Unmarshal(bytes, entity); err != nil {
+	ent = factory()
+	if err = entity.Unmarshal(bytes, ent); err != nil {
 		return nil, err
 	}
-	return entity, nil
+	return ent, nil
 }
 
 // endregion

@@ -1,6 +1,8 @@
 package database
 
 import (
+	"context"
+
 	e "github.com/go-yaaf/yaaf-common/entity"
 )
 
@@ -30,7 +32,7 @@ type IAnalyticQuery interface {
 	GroupBy(fieldName string, timePeriod e.TimePeriodCode) IAnalyticQuery
 
 	// Compute executes the analytic query and returns the results.
-	Compute() (out []e.Entity, err error)
+	Compute(ctx context.Context) (out []e.Entity, err error)
 }
 
 // IAdvancedQuery defines a composed interface that combines IQuery and IAnalyticQuery.

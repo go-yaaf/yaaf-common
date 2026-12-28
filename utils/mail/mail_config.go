@@ -96,6 +96,9 @@ func (mc *MailConfig) WithTLS(value bool) *MailConfig {
 //
 //	The MailConfig instance for chaining.
 func (mc *MailConfig) SetHeader(header, value string) *MailConfig {
+	if mc.Headers == nil {
+		mc.Headers = make(map[string]string)
+	}
 	mc.Headers[header] = value
 	return mc
 }

@@ -2,27 +2,25 @@ package database
 
 import (
 	"container/list"
+	"context"
 	"fmt"
 	"regexp"
 	"sync"
 	"time"
 
-	. "github.com/go-yaaf/yaaf-common/entity"
+	"github.com/go-yaaf/yaaf-common/entity"
 	"github.com/go-yaaf/yaaf-common/logger"
-	"github.com/go-yaaf/yaaf-common/utils"
 	"github.com/go-yaaf/yaaf-common/utils/cache"
-	"github.com/go-yaaf/yaaf-common/utils/collections"
 )
 
 // region Database store definitions -----------------------------------------------------------------------------------
 
 // InMemoryDataCache represents an in-memory implementation of the IDataCache interface.
-// It uses a TTL cache for keys, and maps for lists and queues.
+// It uses a TTL cache for keys and maps for lists.
 // It is primarily used for testing and development.
 type InMemoryDataCache struct {
-	keys   *cache.Cache[string, any]
-	lists  map[string]*list.List
-	queues map[string]collections.Queue[any]
+	keys  *cache.Cache[string, any]
+	lists map[string]*list.List
 
 	mu sync.RWMutex
 }
@@ -34,19 +32,21 @@ type InMemoryDataCache struct {
 // NewInMemoryDataCache creates a new instance of InMemoryDataCache.
 func NewInMemoryDataCache() (IDataCache, error) {
 	return &InMemoryDataCache{
-		keys:   cache.NewTtlCache[string, any](),
-		lists:  make(map[string]*list.List),
-		queues: make(map[string]collections.Queue[any]),
+		keys:  cache.NewTtlCache[string, any](),
+		lists: make(map[string]*list.List),
 	}, nil
 }
 
-// Ping tests the cache connectivity (always returns nil for in-memory cache).
-func (dc *InMemoryDataCache) Ping(retries uint, interval uint) error {
-	return nil
+// Ping tests the cache connectivity (always returns nil for in-memory cache unless ctx is cancelled).
+func (dc *InMemoryDataCache) Ping(ctx context.Context, retries uint, interval uint) error {
+	return checkContext(ctx)
 }
 
 // Close closes the cache and frees resources.
 func (dc *InMemoryDataCache) Close() error {
+	if dc.keys != nil {
+		dc.keys.Close()
+	}
 	logger.Debug("In memory data-cache closed")
 	return nil
 }
@@ -61,69 +61,89 @@ func (dc *InMemoryDataCache) CloneDataCache() (IDataCache, error) {
 // region Key actions ----------------------------------------------------------------------------------------------
 
 // Get retrieves the value of a key.
-func (dc *InMemoryDataCache) Get(factory EntityFactory, key string) (result Entity, err error) {
-	defer utils.RecoverAll(func(er any) {
-		if er != nil {
-			err = fmt.Errorf("%v", er)
-		}
-	})
-
-	if value, ok := dc.keys.Get(key); ok {
-		return value.(Entity), nil
-	} else {
+func (dc *InMemoryDataCache) Get(ctx context.Context, factory entity.EntityFactory, key string) (result entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	value, ok := dc.keys.Get(key)
+	if !ok {
 		return nil, fmt.Errorf("key %s not found", key)
 	}
+	ent, ok := value.(entity.Entity)
+	if !ok {
+		return nil, fmt.Errorf("value for key %s is not an entity", key)
+	}
+	return ent, nil
 }
 
 // GetRaw retrieves the raw value of a key.
-func (dc *InMemoryDataCache) GetRaw(key string) (res []byte, err error) {
-	defer utils.RecoverAll(func(er any) {
-		if er != nil {
-			err = fmt.Errorf("%v", er)
-		}
-	})
-
-	if value, ok := dc.keys.Get(key); ok {
-		return value.([]byte), nil
-	} else {
+func (dc *InMemoryDataCache) GetRaw(ctx context.Context, key string) (res []byte, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	value, ok := dc.keys.Get(key)
+	if !ok {
 		return nil, fmt.Errorf("key %s not found", key)
 	}
+	b, ok := value.([]byte)
+	if !ok {
+		return nil, fmt.Errorf("value for key %s is not a byte slice", key)
+	}
+	return b, nil
 }
 
 // GetKeys retrieves the values of all the given keys.
-func (dc *InMemoryDataCache) GetKeys(factory EntityFactory, keys ...string) (results []Entity, err error) {
-	results = make([]Entity, 0)
+func (dc *InMemoryDataCache) GetKeys(ctx context.Context, factory entity.EntityFactory, keys ...string) (results []entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	results = make([]entity.Entity, 0, len(keys))
 	for _, key := range keys {
-		if entity, fe := dc.Get(factory, key); fe == nil {
-			results = append(results, entity)
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		if ent, fe := dc.Get(ctx, factory, key); fe == nil {
+			results = append(results, ent)
 		}
 	}
-	return
+	return results, nil
 }
 
 // GetRawKeys retrieves the raw values of all the given keys.
-func (dc *InMemoryDataCache) GetRawKeys(keys ...string) ([]Tuple[string, []byte], error) {
-	results := make([]Tuple[string, []byte], 0)
+func (dc *InMemoryDataCache) GetRawKeys(ctx context.Context, keys ...string) ([]entity.Tuple[string, []byte], error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	results := make([]entity.Tuple[string, []byte], 0, len(keys))
 	for _, key := range keys {
-		if bytes, fe := dc.GetRaw(key); fe == nil {
-			results = append(results, Tuple[string, []byte]{Key: key, Value: bytes})
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		if b, fe := dc.GetRaw(ctx, key); fe == nil {
+			results = append(results, entity.Tuple[string, []byte]{Key: key, Value: b})
 		}
 	}
 	return results, nil
 }
 
 // Set stores a value for a key with an optional expiration time.
-func (dc *InMemoryDataCache) Set(key string, entity Entity, expiration ...time.Duration) (err error) {
+func (dc *InMemoryDataCache) Set(ctx context.Context, key string, ent entity.Entity, expiration ...time.Duration) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	if len(expiration) == 0 {
-		dc.keys.Set(key, entity)
+		dc.keys.Set(key, ent)
 	} else {
-		dc.keys.SetWithTTL(key, entity, expiration[0])
+		dc.keys.SetWithTTL(key, ent, expiration[0])
 	}
 	return nil
 }
 
 // SetRaw stores a raw value for a key with an optional expiration time.
-func (dc *InMemoryDataCache) SetRaw(key string, bytes []byte, expiration ...time.Duration) (err error) {
+func (dc *InMemoryDataCache) SetRaw(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	if len(expiration) == 0 {
 		dc.keys.Set(key, bytes)
 	} else {
@@ -134,52 +154,75 @@ func (dc *InMemoryDataCache) SetRaw(key string, bytes []byte, expiration ...time
 
 // SetNX stores a value for a key only if it does not exist, with an optional expiration time.
 // Returns true if the key was set, false otherwise.
-func (dc *InMemoryDataCache) SetNX(key string, entity Entity, expiration ...time.Duration) (bool, error) {
-	if exists, err := dc.Exists(key); err != nil {
+func (dc *InMemoryDataCache) SetNX(ctx context.Context, key string, ent entity.Entity, expiration ...time.Duration) (bool, error) {
+	if err := checkContext(ctx); err != nil {
 		return false, err
-	} else {
-		if exists {
-			return false, nil
-		} else {
-			return true, dc.Set(key, entity, expiration...)
-		}
 	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, exists := dc.keys.Get(key); exists {
+		return false, nil
+	}
+	if len(expiration) == 0 {
+		dc.keys.Set(key, ent)
+	} else {
+		dc.keys.SetWithTTL(key, ent, expiration[0])
+	}
+	return true, nil
 }
 
 // SetRawNX stores a raw value for a key only if it does not exist, with an optional expiration time.
 // Returns true if the key was set, false otherwise.
-func (dc *InMemoryDataCache) SetRawNX(key string, bytes []byte, expiration ...time.Duration) (bool, error) {
-	if exists, err := dc.Exists(key); err != nil {
+func (dc *InMemoryDataCache) SetRawNX(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) (bool, error) {
+	if err := checkContext(ctx); err != nil {
 		return false, err
-	} else {
-		if exists {
-			return false, nil
-		} else {
-			return true, dc.SetRaw(key, bytes, expiration...)
-		}
 	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, exists := dc.keys.Get(key); exists {
+		return false, nil
+	}
+	if len(expiration) == 0 {
+		dc.keys.Set(key, bytes)
+	} else {
+		dc.keys.SetWithTTL(key, bytes, expiration[0])
+	}
+	return true, nil
 }
 
 // Add stores a value for a key only if it does not exist.
-func (dc *InMemoryDataCache) Add(key string, entity Entity, expiration time.Duration) (result bool, err error) {
-	if _, fe := dc.Get(nil, key); fe != nil {
-		return true, dc.Set(key, entity, expiration)
-	} else {
+func (dc *InMemoryDataCache) Add(ctx context.Context, key string, ent entity.Entity, expiration time.Duration) (result bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, exists := dc.keys.Get(key); exists {
 		return false, nil
 	}
+	dc.keys.SetWithTTL(key, ent, expiration)
+	return true, nil
 }
 
 // AddRaw stores a raw value for a key only if it does not exist.
-func (dc *InMemoryDataCache) AddRaw(key string, bytes []byte, expiration time.Duration) (result bool, err error) {
-	if _, fe := dc.Get(nil, key); fe != nil {
-		return true, dc.SetRaw(key, bytes, expiration)
-	} else {
+func (dc *InMemoryDataCache) AddRaw(ctx context.Context, key string, bytes []byte, expiration time.Duration) (result bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, exists := dc.keys.Get(key); exists {
 		return false, nil
 	}
+	dc.keys.SetWithTTL(key, bytes, expiration)
+	return true, nil
 }
 
 // Del removes one or more keys from the cache.
-func (dc *InMemoryDataCache) Del(keys ...string) (err error) {
+func (dc *InMemoryDataCache) Del(ctx context.Context, keys ...string) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	for _, key := range keys {
 		dc.keys.Delete(key)
 	}
@@ -187,47 +230,55 @@ func (dc *InMemoryDataCache) Del(keys ...string) (err error) {
 }
 
 // Rename renames a key.
-func (dc *InMemoryDataCache) Rename(key string, newKey string) (err error) {
-	exists, fe := dc.Exists(newKey)
-	if fe != nil {
-		return fe
+func (dc *InMemoryDataCache) Rename(ctx context.Context, key string, newKey string) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
-	if exists {
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if _, exists := dc.keys.Get(newKey); exists {
 		return fmt.Errorf("key %s already exists", newKey)
 	}
-
-	if entity, fe := dc.Get(nil, key); fe != nil {
-		return fe
-	} else {
-		_ = dc.Set(newKey, entity)
-		_ = dc.Del(key)
-		return nil
+	val, exists := dc.keys.Get(key)
+	if !exists {
+		return fmt.Errorf("key %s not found", key)
 	}
+	dc.keys.Set(newKey, val)
+	dc.keys.Delete(key)
+	return nil
 }
 
 // Exists checks if a key exists in the cache.
-func (dc *InMemoryDataCache) Exists(key string) (result bool, err error) {
+func (dc *InMemoryDataCache) Exists(ctx context.Context, key string) (result bool, err error) {
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
 	_, exists := dc.keys.Get(key)
 	return exists, nil
 }
 
 // Scan iterates over keys matching the pattern (regex) starting from the cursor.
-func (dc *InMemoryDataCache) Scan(from uint64, match string, count int64) (keys []string, cursor uint64, err error) {
-	rex, _ := regexp.Compile(match)
+func (dc *InMemoryDataCache) Scan(ctx context.Context, from uint64, match string, count int64) (keys []string, cursor uint64, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, 0, err
+	}
+	var rex *regexp.Regexp
+	if match != "" {
+		rex, err = regexp.Compile(match)
+		if err != nil {
+			return nil, 0, fmt.Errorf("invalid scan pattern: %w", err)
+		}
+	}
 
 	keys = make([]string, 0)
 	cb := func(k string, v any) bool {
-		if rex != nil {
-			if rex.MatchString(fmt.Sprintf("%v", k)) {
-				keys = append(keys, fmt.Sprintf("%v", k))
-			}
-		} else {
-			keys = append(keys, fmt.Sprintf("%v", k))
+		if rex == nil || rex.MatchString(k) {
+			keys = append(keys, k)
 		}
 		return true
 	}
 	dc.keys.Range(cb)
-	return
+	return keys, 0, nil
 }
 
 // endregion
@@ -235,112 +286,105 @@ func (dc *InMemoryDataCache) Scan(from uint64, match string, count int64) (keys 
 // region Hash actions ---------------------------------------------------------------------------------------------
 
 // HGet retrieves the value of a hash field.
-func (dc *InMemoryDataCache) HGet(factory EntityFactory, key, field string) (result Entity, err error) {
+func (dc *InMemoryDataCache) HGet(ctx context.Context, factory entity.EntityFactory, key, field string) (result entity.Entity, err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.Get(factory, hKey)
+	return dc.Get(ctx, factory, hKey)
 }
 
 // HGetRaw retrieves the raw value of a hash field.
-func (dc *InMemoryDataCache) HGetRaw(key, field string) ([]byte, error) {
+func (dc *InMemoryDataCache) HGetRaw(ctx context.Context, key, field string) ([]byte, error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.GetRaw(hKey)
+	return dc.GetRaw(ctx, hKey)
 }
 
 // HKeys retrieves all the fields in a hash.
-func (dc *InMemoryDataCache) HKeys(key string) (fields []string, err error) {
-	keys, _, fe := dc.Scan(0, key, 0)
+func (dc *InMemoryDataCache) HKeys(ctx context.Context, key string) (fields []string, err error) {
+	pattern := "^" + regexp.QuoteMeta(key) + "@"
+	keys, _, fe := dc.Scan(ctx, 0, pattern, 0)
 	return keys, fe
 }
 
 // HGetAll retrieves all the fields and values in a hash.
-func (dc *InMemoryDataCache) HGetAll(factory EntityFactory, key string) (result map[string]Entity, err error) {
-	result = make(map[string]Entity)
-	keys, _, err := dc.Scan(0, key, 0)
+func (dc *InMemoryDataCache) HGetAll(ctx context.Context, factory entity.EntityFactory, key string) (result map[string]entity.Entity, err error) {
+	pattern := "^" + regexp.QuoteMeta(key) + "@"
+	keys, _, err := dc.Scan(ctx, 0, pattern, 0)
+	if err != nil {
+		return nil, err
+	}
+	result = make(map[string]entity.Entity, len(keys))
 	for _, k := range keys {
-		if entity, fe := dc.Get(factory, k); fe == nil {
-			result[k] = entity
+		if ent, fe := dc.Get(ctx, factory, k); fe == nil {
+			result[k] = ent
 		}
 	}
-	return
+	return result, nil
 }
 
 // HGetRawAll retrieves all the fields and raw values in a hash.
-func (dc *InMemoryDataCache) HGetRawAll(key string) (result map[string][]byte, err error) {
-	result = make(map[string][]byte)
-	keys, _, err := dc.Scan(0, key, 0)
+func (dc *InMemoryDataCache) HGetRawAll(ctx context.Context, key string) (result map[string][]byte, err error) {
+	pattern := "^" + regexp.QuoteMeta(key) + "@"
+	keys, _, err := dc.Scan(ctx, 0, pattern, 0)
+	if err != nil {
+		return nil, err
+	}
+	result = make(map[string][]byte, len(keys))
 	for _, k := range keys {
-		if bytes, fe := dc.GetRaw(k); fe == nil {
-			result[k] = bytes
+		if b, fe := dc.GetRaw(ctx, k); fe == nil {
+			result[k] = b
 		}
 	}
-	return
+	return result, nil
 }
 
 // HSet stores a value in a hash field.
-func (dc *InMemoryDataCache) HSet(key, field string, entity Entity) (err error) {
+func (dc *InMemoryDataCache) HSet(ctx context.Context, key, field string, ent entity.Entity) (err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.Set(hKey, entity)
+	return dc.Set(ctx, hKey, ent)
 }
 
 // HSetRaw stores a raw value in a hash field.
-func (dc *InMemoryDataCache) HSetRaw(key, field string, bytes []byte) (err error) {
+func (dc *InMemoryDataCache) HSetRaw(ctx context.Context, key, field string, bytes []byte) (err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.SetRaw(hKey, bytes)
+	return dc.SetRaw(ctx, hKey, bytes)
 }
 
 // HSetNX stores a value in a hash field only if it does not exist.
-func (dc *InMemoryDataCache) HSetNX(key, field string, entity Entity) (bool, error) {
-	if exists, err := dc.HExists(key, field); err != nil {
-		return false, err
-	} else {
-		if exists {
-			return false, nil
-		} else {
-			return true, dc.HSet(key, field, entity)
-		}
-	}
+func (dc *InMemoryDataCache) HSetNX(ctx context.Context, key, field string, ent entity.Entity) (bool, error) {
+	hKey := fmt.Sprintf("%s@%s", key, field)
+	return dc.SetNX(ctx, hKey, ent)
 }
 
 // HSetRawNX stores a raw value in a hash field only if it does not exist.
-func (dc *InMemoryDataCache) HSetRawNX(key, field string, bytes []byte) (bool, error) {
-	if exists, err := dc.HExists(key, field); err != nil {
-		return false, err
-	} else {
-		if exists {
-			return false, nil
-		} else {
-			return true, dc.HSetRaw(key, field, bytes)
-		}
-	}
+func (dc *InMemoryDataCache) HSetRawNX(ctx context.Context, key, field string, bytes []byte) (bool, error) {
+	hKey := fmt.Sprintf("%s@%s", key, field)
+	return dc.SetRawNX(ctx, hKey, bytes)
 }
 
 // HDel removes one or more fields from a hash.
-func (dc *InMemoryDataCache) HDel(key string, fields ...string) (err error) {
-	keys := make([]string, 0)
+func (dc *InMemoryDataCache) HDel(ctx context.Context, key string, fields ...string) (err error) {
+	keys := make([]string, 0, len(fields))
 	for _, field := range fields {
-		hKey := fmt.Sprintf("%s@%s", key, field)
-		keys = append(keys, hKey)
+		keys = append(keys, fmt.Sprintf("%s@%s", key, field))
 	}
-
-	return dc.Del(keys...)
+	return dc.Del(ctx, keys...)
 }
 
 // HAdd stores a value in a hash field only if it does not exist.
-func (dc *InMemoryDataCache) HAdd(key, field string, entity Entity) (result bool, err error) {
+func (dc *InMemoryDataCache) HAdd(ctx context.Context, key, field string, ent entity.Entity) (result bool, err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.Add(hKey, entity, 0)
+	return dc.Add(ctx, hKey, ent, 0)
 }
 
 // HAddRaw stores a raw value in a hash field only if it does not exist.
-func (dc *InMemoryDataCache) HAddRaw(key, field string, bytes []byte) (result bool, err error) {
+func (dc *InMemoryDataCache) HAddRaw(ctx context.Context, key, field string, bytes []byte) (result bool, err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.AddRaw(hKey, bytes, 0)
+	return dc.AddRaw(ctx, hKey, bytes, 0)
 }
 
 // HExists checks if a hash field exists.
-func (dc *InMemoryDataCache) HExists(key, field string) (result bool, err error) {
+func (dc *InMemoryDataCache) HExists(ctx context.Context, key, field string) (result bool, err error) {
 	hKey := fmt.Sprintf("%s@%s", key, field)
-	return dc.Exists(hKey)
+	return dc.Exists(ctx, hKey)
 }
 
 // endregion
@@ -348,15 +392,17 @@ func (dc *InMemoryDataCache) HExists(key, field string) (result bool, err error)
 // region List actions ---------------------------------------------------------------------------------------------
 
 // RPush appends one or more values to the right end of a list.
-func (dc *InMemoryDataCache) RPush(key string, value ...Entity) (err error) {
-	// Ensure list exists
+func (dc *InMemoryDataCache) RPush(ctx context.Context, key string, value ...entity.Entity) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
 	lst, ok := dc.lists[key]
 	if !ok {
 		lst = list.New()
-		lst.Init()
 		dc.lists[key] = lst
 	}
-
 	for _, val := range value {
 		lst.PushBack(val)
 	}
@@ -364,15 +410,17 @@ func (dc *InMemoryDataCache) RPush(key string, value ...Entity) (err error) {
 }
 
 // LPush prepends one or more values to the left end of a list.
-func (dc *InMemoryDataCache) LPush(key string, value ...Entity) (err error) {
-	// Ensure list exists
+func (dc *InMemoryDataCache) LPush(ctx context.Context, key string, value ...entity.Entity) (err error) {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
 	lst, ok := dc.lists[key]
 	if !ok {
 		lst = list.New()
-		lst.Init()
 		dc.lists[key] = lst
 	}
-
 	for _, val := range value {
 		lst.PushFront(val)
 	}
@@ -380,55 +428,99 @@ func (dc *InMemoryDataCache) LPush(key string, value ...Entity) (err error) {
 }
 
 // RPop removes and returns the last element of a list.
-func (dc *InMemoryDataCache) RPop(factory EntityFactory, key string) (entity Entity, err error) {
-	// Ensure list exists
-	if lst, ok := dc.lists[key]; !ok {
-		return nil, fmt.Errorf("list %s not exists", key)
-	} else {
-		if e := lst.Back(); e == nil {
-			return nil, fmt.Errorf("end of list")
-		} else {
-			entity = e.Value.(Entity)
-			lst.Remove(e)
-		}
+func (dc *InMemoryDataCache) RPop(ctx context.Context, factory entity.EntityFactory, key string) (ent entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
-	return entity, nil
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	return dc.rPopLocked(key)
+}
+
+func (dc *InMemoryDataCache) rPopLocked(key string) (entity.Entity, error) {
+	lst, ok := dc.lists[key]
+	if !ok {
+		return nil, fmt.Errorf("list %s not exists", key)
+	}
+	e := lst.Back()
+	if e == nil {
+		return nil, fmt.Errorf("end of list")
+	}
+	ent, ok := e.Value.(entity.Entity)
+	lst.Remove(e)
+	if !ok {
+		return nil, fmt.Errorf("value in list %s is not an entity", key)
+	}
+	return ent, nil
 }
 
 // LPop removes and returns the first element of a list.
-func (dc *InMemoryDataCache) LPop(factory EntityFactory, key string) (entity Entity, err error) {
-	// Ensure list exists
-	if lst, ok := dc.lists[key]; !ok {
-		return nil, fmt.Errorf("list %s not exists", key)
-	} else {
-		if e := lst.Front(); e == nil {
-			return nil, fmt.Errorf("end of list")
-		} else {
-			entity = e.Value.(Entity)
-			lst.Remove(e)
-		}
+func (dc *InMemoryDataCache) LPop(ctx context.Context, factory entity.EntityFactory, key string) (ent entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
-	return entity, nil
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	return dc.lPopLocked(key)
+}
+
+func (dc *InMemoryDataCache) lPopLocked(key string) (entity.Entity, error) {
+	lst, ok := dc.lists[key]
+	if !ok {
+		return nil, fmt.Errorf("list %s not exists", key)
+	}
+	e := lst.Front()
+	if e == nil {
+		return nil, fmt.Errorf("end of list")
+	}
+	ent, ok := e.Value.(entity.Entity)
+	lst.Remove(e)
+	if !ok {
+		return nil, fmt.Errorf("value in list %s is not an entity", key)
+	}
+	return ent, nil
 }
 
 // BRPop removes and returns the last element of a list, blocking if the list is empty.
-func (dc *InMemoryDataCache) BRPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, value Entity, err error) {
-	select {
-	case _ = <-time.Tick(time.Millisecond):
-		if k, v, exists := dc.brPop(keys...); exists {
-			return k, v, nil
-		}
-	case <-time.After(timeout):
-		return "", nil, fmt.Errorf("timeout")
+func (dc *InMemoryDataCache) BRPop(ctx context.Context, factory entity.EntityFactory, timeout time.Duration, keys ...string) (key string, value entity.Entity, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	if k, v, exists := dc.brPop(keys...); exists {
+		return k, v, nil
+	}
+	if timeout <= 0 {
+		return "", nil, fmt.Errorf("not exists")
 	}
 
-	return "", nil, fmt.Errorf("not exists")
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-ticker.C:
+			if k, v, exists := dc.brPop(keys...); exists {
+				return k, v, nil
+			}
+		case <-timer.C:
+			return "", nil, fmt.Errorf("timeout")
+		}
+	}
 }
 
 // brPop is the internal implementation of BRPop.
-func (dc *InMemoryDataCache) brPop(keys ...string) (key string, entity Entity, exists bool) {
+func (dc *InMemoryDataCache) brPop(keys ...string) (key string, ent entity.Entity, exists bool) {
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
 	for _, k := range keys {
-		if v, _ := dc.RPop(nil, k); v != nil {
+		if v, err := dc.rPopLocked(k); err == nil && v != nil {
 			return k, v, true
 		}
 	}
@@ -436,23 +528,45 @@ func (dc *InMemoryDataCache) brPop(keys ...string) (key string, entity Entity, e
 }
 
 // BLPop removes and returns the first element of a list, blocking if the list is empty.
-func (dc *InMemoryDataCache) BLPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error) {
-	select {
-	case _ = <-time.Tick(time.Millisecond):
-		if k, v, exists := dc.blPop(keys...); exists {
-			return k, v, nil
-		}
-	case <-time.After(timeout):
-		return "", nil, fmt.Errorf("timeout")
+func (dc *InMemoryDataCache) BLPop(ctx context.Context, factory entity.EntityFactory, timeout time.Duration, keys ...string) (key string, ent entity.Entity, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	if k, v, exists := dc.blPop(keys...); exists {
+		return k, v, nil
+	}
+	if timeout <= 0 {
+		return "", nil, fmt.Errorf("not exists")
 	}
 
-	return "", nil, fmt.Errorf("not exists")
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-ticker.C:
+			if k, v, exists := dc.blPop(keys...); exists {
+				return k, v, nil
+			}
+		case <-timer.C:
+			return "", nil, fmt.Errorf("timeout")
+		}
+	}
 }
 
 // blPop is the internal implementation of BLPop.
-func (dc *InMemoryDataCache) blPop(keys ...string) (key string, entity Entity, exists bool) {
+func (dc *InMemoryDataCache) blPop(keys ...string) (key string, ent entity.Entity, exists bool) {
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
 	for _, k := range keys {
-		if v, _ := dc.LPop(nil, k); v != nil {
+		if v, err := dc.lPopLocked(k); err == nil && v != nil {
 			return k, v, true
 		}
 	}
@@ -460,37 +574,46 @@ func (dc *InMemoryDataCache) blPop(keys ...string) (key string, entity Entity, e
 }
 
 // LRange retrieves a range of elements from a list.
-func (dc *InMemoryDataCache) LRange(factory EntityFactory, key string, start, stop int64) (result []Entity, err error) {
-	result = make([]Entity, 0)
-
-	index := int64(-1)
-
-	// Ensure list exists
-	if lst, ok := dc.lists[key]; !ok {
-		return nil, fmt.Errorf("key %s not found", key)
-	} else {
-		for e := lst.Front(); e != nil; e = e.Next() {
-			index += 1
-			if index < start {
-				continue
-			}
-			if stop > 0 && index > stop {
-				continue
-			}
-			result = append(result, e.Value.(Entity))
-		}
-		return
+func (dc *InMemoryDataCache) LRange(ctx context.Context, factory entity.EntityFactory, key string, start, stop int64) (result []entity.Entity, err error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+
+	lst, ok := dc.lists[key]
+	if !ok {
+		return nil, fmt.Errorf("key %s not found", key)
+	}
+
+	result = make([]entity.Entity, 0, lst.Len())
+	index := int64(-1)
+	for e := lst.Front(); e != nil; e = e.Next() {
+		index++
+		if index < start {
+			continue
+		}
+		if stop > 0 && index > stop {
+			break
+		}
+		if ent, ok := e.Value.(entity.Entity); ok {
+			result = append(result, ent)
+		}
+	}
+	return result, nil
 }
 
 // LLen returns the length of a list.
-func (dc *InMemoryDataCache) LLen(key string) (result int64) {
-	// Ensure list exists
-	if lst, ok := dc.lists[key]; !ok {
+func (dc *InMemoryDataCache) LLen(ctx context.Context, key string) (result int64) {
+	if err := checkContext(ctx); err != nil {
 		return 0
-	} else {
+	}
+	dc.mu.RLock()
+	defer dc.mu.RUnlock()
+	if lst, ok := dc.lists[key]; ok {
 		return int64(lst.Len())
 	}
+	return 0
 }
 
 // endregion
@@ -498,7 +621,10 @@ func (dc *InMemoryDataCache) LLen(key string) (result int64) {
 // region Locker actions -------------------------------------------------------------------------------------------
 
 // ObtainLocker tries to obtain a new lock using a key with the given TTL.
-func (dc *InMemoryDataCache) ObtainLocker(key string, ttl time.Duration) (ILocker, error) {
+func (dc *InMemoryDataCache) ObtainLocker(ctx context.Context, key string, ttl time.Duration) (ILocker, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("locker not supported in this implementation")
 }
 

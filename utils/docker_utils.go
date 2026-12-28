@@ -1,12 +1,29 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
+
+const (
+	dockerMutationTimeout = 60 * time.Second
+	dockerQueryTimeout    = 15 * time.Second
+)
+
+var validContainerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func validateContainerName(name string) error {
+	if !validContainerName.MatchString(name) {
+		return fmt.Errorf("invalid container name: %q", name)
+	}
+	return nil
+}
 
 // region Docker configuration object ----------------------------------------------------------------------------------
 
@@ -30,12 +47,18 @@ func (c *DockerContainer) Name(value string) *DockerContainer {
 
 // Port adds a single port mapping to the container configuration.
 func (c *DockerContainer) Port(external, internal string) *DockerContainer {
+	if c.ports == nil {
+		c.ports = make(map[string]string)
+	}
 	c.ports[external] = internal
 	return c
 }
 
 // Ports adds multiple port mappings to the container configuration.
 func (c *DockerContainer) Ports(ports map[string]string) *DockerContainer {
+	if c.ports == nil {
+		c.ports = make(map[string]string, len(ports))
+	}
 	for k, v := range ports {
 		c.ports[k] = v
 	}
@@ -44,12 +67,18 @@ func (c *DockerContainer) Ports(ports map[string]string) *DockerContainer {
 
 // Var adds a single environment variable to the container configuration.
 func (c *DockerContainer) Var(key, value string) *DockerContainer {
+	if c.vars == nil {
+		c.vars = make(map[string]string)
+	}
 	c.vars[key] = value
 	return c
 }
 
 // Vars adds multiple environment variables to the container configuration.
 func (c *DockerContainer) Vars(vars map[string]string) *DockerContainer {
+	if c.vars == nil {
+		c.vars = make(map[string]string, len(vars))
+	}
 	for k, v := range vars {
 		c.vars[k] = v
 	}
@@ -58,12 +87,18 @@ func (c *DockerContainer) Vars(vars map[string]string) *DockerContainer {
 
 // Label adds a single label to the container configuration.
 func (c *DockerContainer) Label(label, value string) *DockerContainer {
+	if c.labels == nil {
+		c.labels = make(map[string]string)
+	}
 	c.labels[label] = value
 	return c
 }
 
 // Labels adds multiple labels to the container configuration.
 func (c *DockerContainer) Labels(labels map[string]string) *DockerContainer {
+	if c.labels == nil {
+		c.labels = make(map[string]string, len(labels))
+	}
 	for k, v := range labels {
 		c.labels[k] = v
 	}
@@ -85,11 +120,17 @@ func (c *DockerContainer) AutoRemove(value bool) *DockerContainer {
 // Run executes the `docker run` command based on the configured container settings.
 // If the container is already running, it does nothing.
 func (c *DockerContainer) Run() error {
+	if c.name != "" {
+		if err := validateContainerName(c.name); err != nil {
+			return err
+		}
+	}
 	if c.IsRunning() {
 		return nil
 	}
 
-	args := []string{"run", "-d"} // Run in detached mode.
+	args := make([]string, 0, 8+2*len(c.ports)+2*len(c.vars)+2*len(c.labels)+len(c.entryPoint))
+	args = append(args, "run", "-d") // Run in detached mode.
 
 	if c.autoRemove {
 		args = append(args, "--rm")
@@ -120,8 +161,13 @@ func (c *DockerContainer) Run() error {
 	args = append(args, c.image)
 	args = append(args, c.entryPoint...)
 
-	cmd := exec.Command("docker", args...)
-	return cmd.Run()
+	ctx, cancel := context.WithTimeout(context.Background(), dockerMutationTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to run container: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
 // Stop stops and removes the container.
@@ -129,22 +175,28 @@ func (c *DockerContainer) Stop() error {
 	if c.name == "" {
 		return fmt.Errorf("container name is not specified")
 	}
+	if err := validateContainerName(c.name); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dockerMutationTimeout)
+	defer cancel()
 
 	// Stop the container.
-	stopCmd := exec.Command("docker", "stop", c.name)
-	if err := stopCmd.Run(); err != nil {
+	stopCmd := exec.CommandContext(ctx, "docker", "stop", c.name)
+	if out, err := stopCmd.CombinedOutput(); err != nil {
 		// Ignore "No such container" errors, as the container might already be stopped.
-		if !strings.Contains(err.Error(), "No such container") {
-			return fmt.Errorf("failed to stop container %s: %w", c.name, err)
+		if !strings.Contains(string(out), "No such container") && !strings.Contains(err.Error(), "No such container") {
+			return fmt.Errorf("failed to stop container %s: %s: %w", c.name, strings.TrimSpace(string(out)), err)
 		}
 	}
 
 	// If auto-remove is not enabled, manually remove the container.
 	if !c.autoRemove {
-		rmCmd := exec.Command("docker", "rm", c.name)
-		if err := rmCmd.Run(); err != nil {
-			if !strings.Contains(err.Error(), "No such container") {
-				return fmt.Errorf("failed to remove container %s: %w", c.name, err)
+		rmCmd := exec.CommandContext(ctx, "docker", "rm", c.name)
+		if out, err := rmCmd.CombinedOutput(); err != nil {
+			if !strings.Contains(string(out), "No such container") && !strings.Contains(err.Error(), "No such container") {
+				return fmt.Errorf("failed to remove container %s: %s: %w", c.name, strings.TrimSpace(string(out)), err)
 			}
 		}
 	}
@@ -153,20 +205,24 @@ func (c *DockerContainer) Stop() error {
 
 // Exists checks if a container with the configured name exists (either running or stopped).
 func (c *DockerContainer) Exists() bool {
-	if c.name == "" {
+	if c.name == "" || validateContainerName(c.name) != nil {
 		return false
 	}
-	cmd := exec.Command("docker", "ps", "-a", "--filter", fmt.Sprintf("name=%s", c.name))
+	ctx, cancel := context.WithTimeout(context.Background(), dockerQueryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", fmt.Sprintf("name=%s", c.name))
 	out, err := cmd.Output()
 	return err == nil && strings.Contains(string(out), c.name)
 }
 
 // IsRunning checks if a container with the configured name is currently running.
 func (c *DockerContainer) IsRunning() bool {
-	if c.name == "" {
+	if c.name == "" || validateContainerName(c.name) != nil {
 		return false
 	}
-	cmd := exec.Command("docker", "ps", "--filter", fmt.Sprintf("name=%s", c.name), "--filter", "status=running")
+	ctx, cancel := context.WithTimeout(context.Background(), dockerQueryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "ps", "--filter", fmt.Sprintf("name=%s", c.name), "--filter", "status=running")
 	out, err := cmd.Output()
 	return err == nil && strings.Contains(string(out), c.name)
 }
@@ -212,13 +268,19 @@ func (c *dockerUtils) StopContainer(containerName string) error {
 	if containerName == "" {
 		return fmt.Errorf("container name is required")
 	}
+	if err := validateContainerName(containerName); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dockerMutationTimeout)
+	defer cancel()
 
 	// Stop the container.
-	stopCmd := exec.Command("docker", "stop", containerName)
+	stopCmd := exec.CommandContext(ctx, "docker", "stop", containerName)
 	_ = stopCmd.Run() // Ignore error, as container might not be running.
 
 	// Remove the container.
-	rmCmd := exec.Command("docker", "rm", containerName)
+	rmCmd := exec.CommandContext(ctx, "docker", "rm", containerName)
 	_ = rmCmd.Run() // Ignore error, as container might already be removed.
 
 	return nil
@@ -226,10 +288,12 @@ func (c *dockerUtils) StopContainer(containerName string) error {
 
 // ContainerExists checks if a container with the given name exists.
 func (c *dockerUtils) ContainerExists(containerName string) bool {
-	if containerName == "" {
+	if containerName == "" || validateContainerName(containerName) != nil {
 		return false
 	}
-	cmd := exec.Command("docker", "ps", "-a", "--filter", fmt.Sprintf("name=%s", containerName))
+	ctx, cancel := context.WithTimeout(context.Background(), dockerQueryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", fmt.Sprintf("name=%s", containerName))
 	out, err := cmd.Output()
 	return err == nil && strings.Contains(string(out), containerName)
 }

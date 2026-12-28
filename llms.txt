@@ -13,7 +13,8 @@ YAAF-Common defines standard interfaces for infrastructure components (relationa
 - **Interface-driven**: code against `IDatabase`, `IDatastore`, `IDataCache`, `IMessageBus` — never concrete types.
 - **In-memory implementations**: every interface has one, for unit/integration tests without external services.
 - **Entity model**: all domain objects implement the `Entity` interface (`ID/TABLE/NAME/KEY`) and usually embed `BaseEntity`.
-- **Fluent query builder**: `db.Query(factory).Filter(F("field").Gte(x)).Sort("name").Find()`.
+- **Fluent query builder**: `db.Query(factory).Filter(F("field").Gte(x)).Sort("name").Find(ctx)`.
+- **Context-first I/O (v1.3+)**: every I/O method on `IDatabase`, `IDatastore`, `IDataCache`, `IQuery` (terminal methods), `IMessageBus`/`IMessageProducer`/`IMessageConsumer`, `IFile`, `IFileStore`, and `IMailMessage.Send` takes `ctx context.Context` as its first parameter.
 - **Minimal dependencies**: `google/uuid` and `wneessen/go-mail` only (plus `golang.org/x/text` indirect).
 
 ## Key files (read these for exact contracts)
@@ -41,7 +42,7 @@ Package-level ID generators: `ID()`, `IDN()`, `ShortID(delta...)`, `ShortIDN(del
 ### Database (`database/`)
 - `IDatabase` — RDBMS: `Get/List/Exists/Insert/Update/Upsert/Delete`, `Bulk*`, `SetField(s)`, `Query(factory) IQuery`.
 - `IDatastore` — NoSQL document store, same shape as `IDatabase`.
-- `IDataCache` — entity-oriented cache: `Get(factory,key)/Set(key,entity,exp...)`, raw variants (`GetRaw/SetRaw`), `SetNX`, `Del`, `Exists`, `Scan`, hash ops (`HGet/HSet/...`), list ops (`RPush/LPop/...`), and `ObtainLocker` for distributed locks.
+- `IDataCache` — entity-oriented cache: `Get(ctx, factory, key)/Set(ctx, key, entity, exp...)`, raw variants (`GetRaw/SetRaw`), `SetNX`, `Del`, `Exists`, `Scan`, hash ops (`HGet/HSet/...`), list ops (`RPush/LPop/...`), and `ObtainLocker` for distributed locks.
 - In-memory constructors take **no arguments**: `NewInMemoryDatabase()`, `NewInMemoryDatastore()`, `NewInMemoryDataCache()` — each returns `(iface, error)`.
 
 ### Messaging (`messaging/`)
@@ -55,7 +56,7 @@ Singleton: `cfg := config.Get()`. Values come from environment variables. Typed 
 Built on Go `log/slog`. Configure with `SetLevel`, `EnableJsonFormat`, `EnableCaller`, then `Init()`. Log with printf-style `logger.Debug/Info/Warn/Error/Fatal(format, args...)`.
 
 ### Utilities (`utils/`)
-`collections` (thread-safe map/set/queue), `pool` (worker pool), `cache`/`cache2` (in-process generic caches with `GetOrDefault`/`Val`), `nanoid`, `binary`, `mail`, `Aggregator`, plus `hash_utils.go`, `http_utils.go`, `json_utils.go`, `string_utils.go`, `time_utils.go`. Also top-level `rest/`, `metrics/`, `files/`.
+`collections` (thread-safe map/set/queue), `pool` (worker pool), `cache` (in-process generic TTL cache with `GetOrDefault`/`Val`), `nanoid`, `binary`, `mail`, `aggregator`, plus `hash_utils.go`, `http_utils.go`, `json_utils.go`, `string_utils.go`, `time_utils.go`. Also top-level `rest/`, `files/`.
 
 ## Canonical patterns
 
@@ -83,12 +84,13 @@ bus, _ := messaging.NewInMemoryMessageBus()
 
 ### CRUD
 ```go
-added, _ := db.Insert(&User{Name: "John", Age: 30})   // added Entity
-e, _ := db.Get(NewUser, added.ID())                    // e is entity.Entity
-user := e.(*User)                                      // type-assert to concrete
+ctx := context.Background()
+added, _ := db.Insert(ctx, &User{Name: "John", Age: 30})   // added Entity
+e, _ := db.Get(ctx, NewUser, added.ID())                    // e is entity.Entity
+user := e.(*User)                                           // type-assert to concrete
 user.Age = 31
-_, _ = db.Update(user)
-_ = db.Delete(NewUser, user.ID())
+_, _ = db.Update(ctx, user)
+_ = db.Delete(ctx, NewUser, user.ID())
 ```
 
 ### Query (fluent; execute with Find/List/Count/...)
@@ -99,14 +101,14 @@ list, total, err := db.Query(NewUser).
     Sort("name").   // ascending; "name-" (trailing dash) for descending
     Page(0).        // 0-based
     Limit(10).
-    Find()          // returns (out []Entity, total int64, err error)
+    Find(ctx)       // returns (out []Entity, total int64, err error)
 ```
 
 ### Cache (entity-oriented)
 ```go
-_ = cache.Set("user:"+user.ID(), user, 5*time.Minute)
-e, err := cache.Get(NewUser, "user:"+user.ID())        // returns entity.Entity
-// raw bytes: cache.SetRaw(key, bytes, exp...) / cache.GetRaw(key)
+_ = cache.Set(ctx, "user:"+user.ID(), user, 5*time.Minute)
+e, err := cache.Get(ctx, NewUser, "user:"+user.ID())        // returns entity.Entity
+// raw bytes: cache.SetRaw(ctx, key, bytes, exp...) / cache.GetRaw(ctx, key)
 ```
 
 ### Messaging
@@ -114,15 +116,15 @@ e, err := cache.Get(NewUser, "user:"+user.ID())        // returns entity.Entity
 type UserEvent = messaging.Message[*User]              // generic message
 factory := func() messaging.IMessage { return messaging.NewMessage[*User]() }
 
-sub, _ := bus.Subscribe("user-svc", factory, func(m messaging.IMessage) bool {
+sub, _ := bus.Subscribe(ctx, "user-svc", factory, func(m messaging.IMessage) bool {
     u := m.Payload().(*User)
     _ = u
     return true // ack
 }, "user.created")
 
 msg := messaging.GetMessage[*User]("user.created", user)
-_ = bus.Publish(msg)
-_ = bus.Unsubscribe(sub)
+_ = bus.Publish(ctx, msg)
+_ = bus.Unsubscribe(ctx, sub)
 ```
 
 ## Testing
@@ -134,9 +136,9 @@ go test -cover ./...     # with coverage
 The `test/` directory holds sample entities and integration tests.
 
 ## Dependencies
-- Go 1.24.0+
+- Go 1.26+
 - github.com/google/uuid v1.6.0
-- github.com/wneessen/go-mail v0.7.2
+- github.com/wneessen/go-mail v0.8.2 (golang.org/x/crypto, golang.org/x/text indirect)
 
 ## More detail
 See `llms-full.txt` for the complete interface reference, gotchas, and worked examples.

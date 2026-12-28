@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"unsafe"
 
 	"github.com/go-yaaf/yaaf-common/entity"
 )
@@ -174,19 +173,22 @@ func (r *Reader) Int() (int, error) {
 
 // IntArray read variable length array of int values
 func (r *Reader) IntArray() ([]int, error) {
-	// Read array sized
+	// Read array size
 	size, err := r.Int()
 	if err != nil {
 		return nil, err
 	}
+	if size < 0 || size > r.reader.Len() {
+		return nil, fmt.Errorf("invalid array length: %d", size)
+	}
 
-	result := make([]int, 0)
+	result := make([]int, 0, size)
 	for i := 0; i < size; i++ {
-		if val, e := r.Int(); e != nil {
+		val, e := r.Int()
+		if e != nil {
 			return nil, e
-		} else {
-			result = append(result, val)
 		}
+		result = append(result, val)
 	}
 
 	return result, nil
@@ -194,12 +196,11 @@ func (r *Reader) IntArray() ([]int, error) {
 
 // Int8 read int 8 bit value
 func (r *Reader) Int8() (int8, error) {
-	if u8, err := r.Uint8(); err != nil {
+	u8, err := r.Uint8()
+	if err != nil {
 		return 0, err
-	} else {
-		v := *(*int8)(unsafe.Pointer(&u8))
-		return v, nil
 	}
+	return int8(u8), nil
 }
 
 // Int16 read int 16 bit value
@@ -222,12 +223,11 @@ func (r *Reader) Int32() (int32, error) {
 
 // Int64 read int 64 bit value
 func (r *Reader) Int64() (int64, error) {
-	if u64, err := r.Uint64(); err != nil {
+	u64, err := r.Uint64()
+	if err != nil {
 		return 0, err
-	} else {
-		v := *(*int64)(unsafe.Pointer(&u64))
-		return v, nil
 	}
+	return int64(u64), nil
 }
 
 // Float32 read float 32 bit value (single)
@@ -252,8 +252,11 @@ func (r *Reader) Float64() (float64, error) {
 func (r *Reader) Object() (result []byte, err error) {
 	var bsLength int
 	if bsLength, err = r.Int(); err != nil {
-		err = fmt.Errorf("error decoding bytes length: %v", err)
+		err = fmt.Errorf("error decoding bytes length: %w", err)
 		return
+	}
+	if bsLength < 0 || bsLength > r.reader.Len() {
+		return nil, fmt.Errorf("invalid object length: %d", bsLength)
 	}
 
 	expandSlice(&result, bsLength)
@@ -272,16 +275,19 @@ func (r *Reader) ObjectArray() ([][]byte, error) {
 	// Read array size
 	size, err := r.Int()
 	if err != nil {
-		return nil, fmt.Errorf("error reading array length: %v", err)
+		return nil, fmt.Errorf("error reading array length: %w", err)
+	}
+	if size < 0 || size > r.reader.Len() {
+		return nil, fmt.Errorf("invalid array length: %d", size)
 	}
 
-	result := make([][]byte, 0)
+	result := make([][]byte, 0, size)
 	for i := 0; i < size; i++ {
-		if data, e := r.Object(); e != nil {
+		data, e := r.Object()
+		if e != nil {
 			return nil, e
-		} else {
-			result = append(result, data)
 		}
+		result = append(result, data)
 	}
 
 	return result, nil
@@ -303,14 +309,17 @@ func (r *Reader) StringArray() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if size < 0 || size > r.reader.Len() {
+		return nil, fmt.Errorf("invalid array length: %d", size)
+	}
 
-	result := make([]string, 0)
+	result := make([]string, 0, size)
 	for i := 0; i < size; i++ {
-		if val, e := r.String(); e != nil {
+		val, e := r.String()
+		if e != nil {
 			return nil, e
-		} else {
-			result = append(result, val)
 		}
+		result = append(result, val)
 	}
 
 	return result, nil
@@ -327,22 +336,22 @@ func (r *Reader) IP() (string, error) {
 	}
 	// If header is 4, it is IPv4 represented as Uint32
 	if hdr == 4 {
-		if val, er := r.Uint32(); er != nil {
-			return "", err
-		} else {
-			ip := IntToIPv4(val)
-			return ip.String(), nil
+		val, er := r.Uint32()
+		if er != nil {
+			return "", er
 		}
+		ip := IntToIPv4(val)
+		return ip.String(), nil
 	}
 	// If header is 6, it is IPv6 represented as two Uint64 values
 	if hdr == 6 {
 		high, er := r.Uint64()
 		if er != nil {
-			return "", err
+			return "", er
 		}
 		low, er := r.Uint64()
 		if er != nil {
-			return "", err
+			return "", er
 		}
 		ip := IntToIPv6(high, low)
 		return ip.String(), nil
@@ -358,14 +367,17 @@ func (r *Reader) IPArray() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if size < 0 || size > r.reader.Len() {
+		return nil, fmt.Errorf("invalid array length: %d", size)
+	}
 
-	result := make([]string, 0)
+	result := make([]string, 0, size)
 	for i := 0; i < size; i++ {
-		if val, e := r.IP(); e != nil {
+		val, e := r.IP()
+		if e != nil {
 			return nil, e
-		} else {
-			result = append(result, val)
 		}
+		result = append(result, val)
 	}
 	return result, nil
 }
@@ -381,12 +393,11 @@ func (r *Reader) Bool() (bool, error) {
 
 // Timestamp read int 64 bit value and return it as timestamp
 func (r *Reader) Timestamp() (entity.Timestamp, error) {
-	if u64, err := r.Uint64(); err != nil {
+	u64, err := r.Uint64()
+	if err != nil {
 		return 0, err
-	} else {
-		v := *(*int64)(unsafe.Pointer(&u64))
-		return entity.Timestamp(v), nil
 	}
+	return entity.Timestamp(int64(u64)), nil
 }
 
 // Close will close the reader
