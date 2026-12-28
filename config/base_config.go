@@ -43,11 +43,9 @@ const (
 	CfgDataCacheUri = "DATACACHE_URI" // Distributed cache middleware URI
 	CfgStreamingUri = "STREAMING_URI" // Streaming middleware URI
 
-	CfgBigQueryUri            = "BIG_QUERY_URI"    // BigQuery URI in form of "bq://project-id:dataset-id"
-	CfgBigQueryBatchSize      = "BQ_BATCH_SIZE"    // Holds BQ batch size for bulk operations
+	CfgBigQueryUri             = "BIG_QUERY_URI"    // BigQuery URI in form of "bq://project-id:dataset-id"
+	CfgBigQueryBatchSize       = "BQ_BATCH_SIZE"    // Holds BQ batch size for bulk operations
 	CfgBigQueryBatchTimeoutSec = "BQ_BATCH_TIMEOUT" // Holds BQ timeout in seconds for bulk operations
-	// Deprecated: Use CfgBigQueryBatchTimeoutSec.
-	CfgBigQueryBatchTimeouSec = CfgBigQueryBatchTimeoutSec
 
 	// CfgEnableMessageOrdering is set to true to ensure that messages with the same ordering key are delivered in the order they were published.
 	// This is crucial for use cases where the order of messages is important for correct processing.
@@ -114,14 +112,45 @@ var initOnce sync.Once
 var baseCfg *BaseConfig
 
 type BaseConfig struct {
-	mu        sync.RWMutex
-	cfg       map[string]string
-	startTime entity.Timestamp
+	mu            *sync.RWMutex
+	cfg           map[string]string
+	startTime     entity.Timestamp
+	printableKeys map[string]struct{} // Set by AllowPrint
+	uriKeys       map[string]struct{} // Set by AllowPrintUri
+}
+
+func (c *BaseConfig) lock() {
+	if c.mu != nil {
+		c.mu.Lock()
+	}
+}
+
+func (c *BaseConfig) unlock() {
+	if c.mu != nil {
+		c.mu.Unlock()
+	}
+}
+
+func (c *BaseConfig) rlock() {
+	if c.mu != nil {
+		c.mu.RLock()
+	}
+}
+
+func (c *BaseConfig) runlock() {
+	if c.mu != nil {
+		c.mu.RUnlock()
+	}
 }
 
 // Create new
 func newBaseConfig() *BaseConfig {
-	var bc = BaseConfig{}
+	// The mutex and maps are heap-allocated so that applications embedding a copy of the singleton share them.
+	var bc = BaseConfig{
+		mu:            &sync.RWMutex{},
+		printableKeys: keySet(),
+		uriKeys:       keySet(),
+	}
 	bc.cfg = map[string]string{
 		CfgPulseDeployment:              "",
 		CfgHostName:                     "",
@@ -175,8 +204,8 @@ func Get() *BaseConfig {
 
 // GetAllVars gets a map of all the configuration variables and values
 func (c *BaseConfig) GetAllVars() map[string]string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.rlock()
+	defer c.runlock()
 	result := make(map[string]string, len(c.cfg))
 	for key, value := range c.cfg {
 		result[key] = value
@@ -186,8 +215,8 @@ func (c *BaseConfig) GetAllVars() map[string]string {
 
 // GetAllKeysSorted gets a list of all the configuration keys
 func (c *BaseConfig) GetAllKeysSorted() []string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.rlock()
+	defer c.runlock()
 	keys := make([]string, 0, len(c.cfg))
 	for k := range c.cfg {
 		keys = append(keys, k)
@@ -198,15 +227,15 @@ func (c *BaseConfig) GetAllKeysSorted() []string {
 
 // AddConfigVar adds or updates configuration variable
 func (c *BaseConfig) AddConfigVar(key, value string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock()
+	defer c.unlock()
 	c.cfg[key] = value
 }
 
 // ScanEnvVariables scans all environment variables and map their values to existing configuration keys
 func (c *BaseConfig) ScanEnvVariables() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock()
+	defer c.unlock()
 	for key := range c.cfg {
 		if tmp := os.Getenv(key); tmp != "" {
 			c.cfg[key] = tmp
@@ -222,9 +251,9 @@ func (c *BaseConfig) ScanEnvVariables() {
 // GetIntParamValueOrDefault gets environment variable as int
 func (c *BaseConfig) GetIntParamValueOrDefault(key string, defaultValue int) (val int) {
 	val = defaultValue
-	c.mu.RLock()
+	c.rlock()
 	raw := c.cfg[key]
-	c.mu.RUnlock()
+	c.runlock()
 	if len(raw) > 0 {
 		if v, err := strconv.Atoi(raw); err == nil {
 			val = v
@@ -236,9 +265,9 @@ func (c *BaseConfig) GetIntParamValueOrDefault(key string, defaultValue int) (va
 // GetStringParamValueOrDefault gets environment variable as string
 func (c *BaseConfig) GetStringParamValueOrDefault(key string, defaultValue string) (val string) {
 	val = defaultValue
-	c.mu.RLock()
+	c.rlock()
 	raw := c.cfg[key]
-	c.mu.RUnlock()
+	c.runlock()
 	if len(raw) > 0 {
 		val = raw
 	}
@@ -248,9 +277,9 @@ func (c *BaseConfig) GetStringParamValueOrDefault(key string, defaultValue strin
 // GetInt64ParamValueOrDefault gets environment variable as int64
 func (c *BaseConfig) GetInt64ParamValueOrDefault(key string, defaultValue int64) (val int64) {
 	val = defaultValue
-	c.mu.RLock()
+	c.rlock()
 	raw := c.cfg[key]
-	c.mu.RUnlock()
+	c.runlock()
 	if len(raw) > 0 {
 		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			val = v
@@ -262,9 +291,9 @@ func (c *BaseConfig) GetInt64ParamValueOrDefault(key string, defaultValue int64)
 // GetBoolParamValueOrDefault gets environment variable as bool
 func (c *BaseConfig) GetBoolParamValueOrDefault(key string, defaultValue bool) (val bool) {
 	val = defaultValue
-	c.mu.RLock()
+	c.rlock()
 	raw := c.cfg[key]
-	c.mu.RUnlock()
+	c.runlock()
 	if len(raw) > 0 {
 		tmp := strings.ToLower(raw)
 		val = tmp == "true" || tmp == "1"
@@ -422,6 +451,7 @@ func (c *BaseConfig) BigQueryUri() string {
 func (c *BaseConfig) BigQueryBatchSize() int {
 	return c.GetIntParamValueOrDefault(CfgBigQueryBatchSize, DefaultBqBatchSize)
 }
+
 // BigQueryBatchTimeoutSec returns the configured BigQuery batch timeout in seconds.
 func (c *BaseConfig) BigQueryBatchTimeoutSec() int {
 	return c.GetIntParamValueOrDefault(CfgBigQueryBatchTimeoutSec, DefaultBqBatchTimeoutSec)

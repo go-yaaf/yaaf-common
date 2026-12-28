@@ -63,6 +63,7 @@ func (t intTask) Run() int { return t.val * 2 }
 
 func TestAuditConfigConcurrencyAndInt64Fallback(t *testing.T) {
 	cfg := config.Get()
+	cfg.AllowPrint("AUDIT_BAD_INT64")
 	cfg.AddConfigVar("AUDIT_BAD_INT64", "not-a-number")
 	if got := cfg.GetInt64ParamValueOrDefault("AUDIT_BAD_INT64", 42); got != 42 {
 		t.Fatalf("expected default 42 for invalid int64, got %d", got)
@@ -74,6 +75,7 @@ func TestAuditConfigConcurrencyAndInt64Fallback(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			key := "AUDIT_CONC_" + strconv.Itoa(id)
+			cfg.AllowPrint(key)
 			for j := 0; j < 50; j++ {
 				cfg.AddConfigVar(key, strconv.Itoa(j))
 				_ = cfg.GetAllVars()
@@ -794,9 +796,6 @@ func TestAuditV13Improvements(t *testing.T) {
 	}
 	if config.CfgBigQueryBatchTimeoutSec != "BQ_BATCH_TIMEOUT" {
 		t.Fatalf("unexpected CfgBigQueryBatchTimeoutSec: %q", config.CfgBigQueryBatchTimeoutSec)
-	}
-	if config.CfgBigQueryBatchTimeouSec != config.CfgBigQueryBatchTimeoutSec {
-		t.Fatalf("expected deprecated CfgBigQueryBatchTimeouSec alias to match")
 	}
 
 	cfg := config.Get()

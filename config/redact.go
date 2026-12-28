@@ -30,7 +30,7 @@ var basePrintableKeys = keySet(
 	CfgGoRuntimeProfilerAddr,
 	CfgBigQueryUri, // bq://project:dataset holds no credentials and net/url cannot parse it
 	CfgBigQueryBatchSize,
-	CfgBigQueryBatchTimeouSec,
+	CfgBigQueryBatchTimeoutSec,
 	CfgEnableMessageOrdering,
 	CfgPubSubNumOfGoroutines,
 	CfgPubSubMaxOutstandingMessages,
@@ -68,8 +68,10 @@ func hasKey(set map[string]struct{}, key string) bool {
 }
 
 // AllowPrint marks variables that hold no secrets, so that DisplayValue returns them as they are.
-// Like AddConfigVar, call it during startup: it is not safe for concurrent use.
+// Safe for concurrent use when initialized via config.Get().
 func (c *BaseConfig) AllowPrint(keys ...string) {
+	c.lock()
+	defer c.unlock()
 	if c.printableKeys == nil {
 		c.printableKeys = keySet()
 	}
@@ -78,8 +80,10 @@ func (c *BaseConfig) AllowPrint(keys ...string) {
 
 // AllowPrintUri marks variables that hold a URI, so that DisplayValue returns them without credentials.
 // Do not use it for URIs whose path is a secret, such as webhook addresses.
-// Like AddConfigVar, call it during startup: it is not safe for concurrent use.
+// Safe for concurrent use when initialized via config.Get().
 func (c *BaseConfig) AllowPrintUri(keys ...string) {
+	c.lock()
+	defer c.unlock()
 	if c.uriKeys == nil {
 		c.uriKeys = keySet()
 	}
@@ -90,13 +94,17 @@ func (c *BaseConfig) AllowPrintUri(keys ...string) {
 // A variable that is neither a known base variable nor marked with AllowPrint or
 // AllowPrintUri is masked, so a new secret stays hidden even if nobody classifies it.
 func (c *BaseConfig) DisplayValue(key string) string {
+	c.rlock()
 	value := c.cfg[key]
+	isUri := hasKey(baseUriKeys, key) || hasKey(c.uriKeys, key)
+	isPrintable := hasKey(basePrintableKeys, key) || hasKey(c.printableKeys, key)
+	c.runlock()
 	switch {
 	case value == "":
 		return ""
-	case hasKey(baseUriKeys, key) || hasKey(c.uriKeys, key):
+	case isUri:
 		return RedactUri(value)
-	case hasKey(basePrintableKeys, key) || hasKey(c.printableKeys, key):
+	case isPrintable:
 		return value
 	default:
 		return Redacted
